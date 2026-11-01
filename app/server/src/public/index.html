@@ -350,11 +350,12 @@
       <!-- 输出画面 = 画布本身（裁剪决定比例、长边决定像素规模），水印的定位基准随之而定；
            与「输出文件」（格式/质量）是两类事，分组呈现 -->
       <div class="outsec">输出画面 <small>裁剪与长边上限，决定水印的定位基准</small></div>
-      <!-- 输出裁剪独占一格：比例 → 取景方式 → 横竖拆分，同一件事从上到下排完；长边上限同排靠右。
-           裁剪在最前 —— 它决定画面，是这一步里最「上游」的选择。
-           不勾「横竖分开设置」时共用一个下拉：选项带 land@ / port@ 前缀，只对相应方向的图片生效、
-           另一方向原样输出（见 watermark.js parseCropRatio），hint 负责讲清这一层；
-           勾上后第一个下拉收窄为只管横图（竖图选项组藏掉），竖图另有自己的下拉。 -->
+      <!-- 裁剪一行三个同级控件：比例、取景方式、长边上限并排。
+           取景方式（裁剪方式）是横竖共用的全局项 —— 旧版把它夹在「横图裁剪」和「竖图裁剪」
+           堆叠中间，看着像横竖各自的设置之一，很怪；拆出来并列后横竖拆分整块下移。
+           不勾「横竖分开设置」时共用一个下拉：选项带 land@ / port@ 前缀，只对相应方向的
+           图片生效、另一方向原样输出（见 watermark.js parseCropRatio），hint 负责讲清这层；
+           勾上后第一个下拉收窄为只管横图（竖图选项组藏掉），竖图下拉在勾选行就地出现。 -->
       <div class="row">
         <div class="field" id="cropratio-wrap">
           <label id="cropratio-label">输出裁剪</label>
@@ -380,30 +381,34 @@
             </optgroup>
           </select>
           <div id="cropratio-hint" class="notes"></div>
-          <div class="sublabel">裁剪方式</div>
+        </div>
+        <div class="field" id="cropanchor-wrap">
+          <label title="裁剪窗口往哪边取景：智能按亮度方差保留细节多的一侧；居中适合合照等主体分散的画面">裁剪方式</label>
           <select id="opt-cropanchor">
             <option value="smart" selected>智能裁剪（保留细节多的一侧）</option>
             <option value="center">居中裁剪（合照等主体分散更保险）</option>
           </select>
-          <label class="check" title="勾选后横图、竖图各用各的比例；不勾选则共用上面一个下拉，选中的比例只作用于它对应的方向，另一方向保持原样">
-            <input type="checkbox" id="opt-cropsplit"> 横竖分开设置</label>
-          <div id="cropsplit-extra" class="hidden">
-            <label class="sublabel">竖图裁剪</label>
-            <select id="opt-cropratio-port">
-              <option value="">保持一致（不裁剪）</option>
-              <option value="port@4:5">4:5 轻微裁高</option>
-              <option value="port@3:4">3:4 裁高</option>
-              <option value="port@2:3">2:3 裁高</option>
-              <option value="port@9:16">9:16 裁高（Stories）</option>
-              <option value="port@5:4">5:4 改横版</option>
-              <option value="port@1:1">1:1 正方形</option>
-            </select>
-          </div>
         </div>
         <div class="field">
           <label title="输出图片长边超过该值时等比缩小（只缩不放），水印随画面一起缩；留空保持原始尺寸">长边上限 (px)</label>
           <input type="number" id="opt-maxedge" class="num" min="0" step="1" placeholder="不限">
         </div>
+      </div>
+      <!-- 勾选拆分后竖图下拉就地在复选框旁出现，不再插进横竖比例中间 -->
+      <div class="row-inline" id="cropsplit-row">
+        <label class="check" title="勾选后横图、竖图各用各的比例；不勾选则只用上面一个下拉，选中的比例只作用于它对应的方向，另一方向保持原样">
+          <input type="checkbox" id="opt-cropsplit"> 横竖分开设置</label>
+        <span id="cropsplit-extra" class="hidden">竖图裁剪
+          <select id="opt-cropratio-port">
+            <option value="">保持一致（不裁剪）</option>
+            <option value="port@4:5">4:5 轻微裁高</option>
+            <option value="port@3:4">3:4 裁高</option>
+            <option value="port@2:3">2:3 裁高</option>
+            <option value="port@9:16">9:16 裁高（Stories）</option>
+            <option value="port@5:4">5:4 改横版</option>
+            <option value="port@1:1">1:1 正方形</option>
+          </select>
+        </span>
       </div>
       <div class="outsec">输出文件 <small>格式与质量</small></div>
       <!-- 输出质量 + 输出格式同排：质量滑杆与 JPEG 体积优先在左（要宽），格式下拉在右。
