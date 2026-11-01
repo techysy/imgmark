@@ -94,6 +94,8 @@ main { display: grid; grid-template-columns: 1fr; gap: 14px; padding: 12px 22px 
    否则下拉选中值文字长短 + hint 出现会把 .field 撑宽/收窄，
    触发 flex 换行 → 整块控件在行间跳来跳去（实测横移 312px、纵移 94px） */
 .row > .field { width: 168px; flex: 0 0 auto; }
+/* 裁剪格要装下「智能裁剪（保留细节多的一侧）」整句不截断，默认 168px 只剩「…保留细节」 */
+.row > #cropratio-wrap { width: 250px; }
 /* 质量组里有 180px 滑杆 + 两行标签，需要更宽，不参与定宽 */
 .row > #quality-wrap { width: auto; }
 /* 质量这一格是「标签 + 滑杆 + 复选框」三行，右边的格式是「标签 + 下拉」两行，
@@ -113,6 +115,11 @@ main { display: grid; grid-template-columns: 1fr; gap: 14px; padding: 12px 22px 
 .row.g-row > .field:last-child { flex: 45 1 0; }
 .field > label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 2px; }
 .field label b { color: var(--pri-dk); font-variant-numeric: tabular-nums; }
+/* 格内小节标题（输出裁剪格的「裁剪方式/竖图裁剪」）：与 label 同款小字，但和上面的控件拉开距离。
+   此前无样式，渲染成正文大小，和旁边 12px 的 label 大小倒挂 */
+.field .sublabel { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 2px; }
+/* 复选框紧跟在下拉/滑杆后面时留点空隙（横竖分开设置、JPEG 体积优先） */
+.field > label.check { margin-top: 8px; }
 select, input[type="text"], input[type="number"], input[type="password"], textarea {
   padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px;
   font-size: 13px; background: var(--surface-2); color: var(--txt); }
@@ -428,6 +435,8 @@ select.dd-native { position: absolute; width: 1px; height: 1px; opacity: 0; poin
 .dd-menu.down { top: calc(100% + 6px); bottom: auto; }
 /* 横向右对齐（右侧空间不足时由 JS 加 .right） */
 .dd-menu.right { left: auto; right: 0; }
+/* 下拉菜单里的分组标题（裁剪的横图/竖图、字体的中文/西文…）：只作分隔不可点 */
+.dd-group { padding: 6px 9px 2px; font-size: 11px; color: var(--muted); }
 .dd-item { width: 100%; text-align: left; cursor: pointer; padding: 7px 9px; border: 1px solid transparent;
   border-radius: 7px; background: transparent; color: var(--txt); white-space: nowrap; font-size: 13px; }
 .dd-item:hover { background: var(--hover); }

@@ -350,16 +350,15 @@
       <!-- 输出画面 = 画布本身（裁剪决定比例、长边决定像素规模），水印的定位基准随之而定；
            与「输出文件」（格式/质量）是两类事，分组呈现 -->
       <div class="outsec">输出画面 <small>裁剪与长边上限，决定水印的定位基准</small></div>
-      <!-- 输出裁剪独占一行：它带一行提示（智能裁剪…），跟别的挤一行会把提示挤到隔壁格下面去。
+      <!-- 输出裁剪独占一格：比例 → 取景方式 → 横竖拆分，同一件事从上到下排完；长边上限同排靠右。
            裁剪在最前 —— 它决定画面，是这一步里最「上游」的选择。
-           两个下拉：勾上「横竖分开设置」才各管一个方向，否则只有左边（横图）那个可用，
-           它的选择两个方向都套用 —— 即默认行为与拆分前完全一致。 -->
+           不勾「横竖分开设置」时共用一个下拉：选项带 land@ / port@ 前缀，只对相应方向的图片生效、
+           另一方向原样输出（见 watermark.js parseCropRatio），hint 负责讲清这一层；
+           勾上后第一个下拉收窄为只管横图（竖图选项组藏掉），竖图另有自己的下拉。 -->
       <div class="row">
         <div class="field" id="cropratio-wrap">
-          <label>输出裁剪</label>
-          <!-- 带 land@ / port@ 的比例只对相应方向的图片生效，另一方向原样输出
-               （见 watermark.js parseCropRatio）；不带前缀的（如 1:1）两个方向都裁。
-               选项顺序：都是「轻微→大幅」的裁宽/裁高在前，改变方向的（改竖幅/改横幅）在后。 -->
+          <label id="cropratio-label">输出裁剪</label>
+          <!-- 选项顺序：都是「轻微→大幅」的裁宽/裁高在前，改变方向的（改竖幅/改横幅）在后。 -->
           <select id="opt-cropratio">
             <option value="">保持一致（不裁剪）</option>
             <optgroup label="横图">
@@ -380,13 +379,13 @@
               <option value="port@1:1">1:1 正方形</option>
             </optgroup>
           </select>
-          <div class="sublabel" style="margin-top:6px">裁剪方式</div>
+          <div id="cropratio-hint" class="notes"></div>
+          <div class="sublabel">裁剪方式</div>
           <select id="opt-cropanchor">
             <option value="smart" selected>智能裁剪（保留细节多的一侧）</option>
             <option value="center">居中裁剪（合照等主体分散更保险）</option>
           </select>
-          <div id="cropratio-hint" class="notes"></div>
-          <label class="check" title="勾选后横图、竖图各用一个比例；不勾选则只按左边横图的比例处理两种方向的图片">
+          <label class="check" title="勾选后横图、竖图各用各的比例；不勾选则共用上面一个下拉，选中的比例只作用于它对应的方向，另一方向保持原样">
             <input type="checkbox" id="opt-cropsplit"> 横竖分开设置</label>
           <div id="cropsplit-extra" class="hidden">
             <label class="sublabel">竖图裁剪</label>
@@ -399,7 +398,6 @@
               <option value="port@5:4">5:4 改横版</option>
               <option value="port@1:1">1:1 正方形</option>
             </select>
-            <div id="cropratio-port-hint" class="notes"></div>
           </div>
         </div>
         <div class="field">
@@ -426,15 +424,17 @@
           </select>
         </div>
       </div>
+      <!-- 第一行只放「输出到哪」：目录 + 危险开关挨着它（覆盖原图一勾，上面的输入框就失效）；
+           第二行是三个处理开关（作用范围 / 跳过条件），说明收进悬停提示，不再拖长整行 -->
       <div class="row-inline wrap">
-        <label class="check"><input type="checkbox" id="opt-recursive"> 包含子目录</label>
         <span id="outdir-wrap">输出到（子目录名或完整路径）<input type="text" id="opt-outdir" class="path-input short" value="_watermarked"></span>
         <button id="outdir-pick" class="btn hidden">选择文件夹</button>
-        <label class="check danger"><input type="checkbox" id="opt-overwrite"> 覆盖原图（危险）</label>
+        <label class="check danger" title="直接改写原图片文件，不可恢复；勾选后强制保持原格式"><input type="checkbox" id="opt-overwrite"> 覆盖原图（危险）</label>
       </div>
       <div class="row-inline wrap">
-        <label class="check" title="不叠任何水印，只应用输出裁剪、长边上限与格式转换"><input type="checkbox" id="opt-exportonly"> 仅导出（不叠水印，只用裁剪 / 缩放 / 格式）</label>
-        <label class="check"><input type="checkbox" id="opt-skipdone"> 跳过已处理（本地数据库校验，避免重复输出水印图）</label>
+        <label class="check"><input type="checkbox" id="opt-recursive"> 包含子目录</label>
+        <label class="check" title="不叠任何水印，只应用输出裁剪、长边上限与格式转换"><input type="checkbox" id="opt-exportonly"> 仅导出（不叠水印）</label>
+        <label class="check" title="本地数据库身份命中且输出仍在，或输出文件已存在时跳过，避免重复输出水印图"><input type="checkbox" id="opt-skipdone"> 跳过已处理</label>
       </div>
       <div class="row-inline">
         <button id="run" class="btn primary big" disabled>开始处理</button>

@@ -228,9 +228,21 @@ function enhanceSelect(sel) {
 
   function renderDD(self) {
     self.btn.querySelector('.dd-label').textContent = ddLabelOf(self.sel);
-    self.menu.innerHTML = Array.from(self.sel.options).map((o, i) =>
-      `<button type="button" class="dd-item ${i === self.sel.selectedIndex ? 'on' : ''}" role="option"
-        aria-selected="${i === self.sel.selectedIndex}" data-i="${i}">${esc(o.textContent)}</button>`).join('');
+    // optgroup 渲染成不可点的组头（裁剪的横图/竖图、字体的中文/西文…），拍平的列表分不开组；
+    // hidden 的选项与整组藏掉的 optgroup（横竖拆分后收窄共用下拉用）不进菜单，data-i 仍用原生索引
+    let html = '';
+    let openGroup = null;
+    Array.from(self.sel.options).forEach((o, i) => {
+      const g = o.parentNode.tagName === 'OPTGROUP' ? o.parentNode : null;
+      if (o.hidden || (g && g.hidden)) return;
+      if (g !== openGroup) {
+        if (g) html += `<div class="dd-group">${esc(g.label)}</div>`;
+        openGroup = g;
+      }
+      html += `<button type="button" class="dd-item ${i === self.sel.selectedIndex ? 'on' : ''}" role="option"
+        aria-selected="${i === self.sel.selectedIndex}" data-i="${i}">${esc(o.textContent)}</button>`;
+    });
+    self.menu.innerHTML = html;
     self.menu.querySelectorAll('.dd-item').forEach((el) => el.addEventListener('click', () => {
       pickDD(self, +el.dataset.i);
     }));
@@ -581,14 +593,15 @@ function applyPresetData(meta) {
   if (o.quality) $('opt-quality').value = o.quality;
   if ($('opt-mozjpeg')) $('opt-mozjpeg').checked = !!o.mozjpeg;
   if (o.sizeBase) $('opt-sizebase').value = o.sizeBase;
-  if ($('opt-cropratio')) { $('opt-cropratio').value = o.cropRatio || ''; cropHintRefresh(); }
+  if ($('opt-cropratio')) $('opt-cropratio').value = o.cropRatio || '';
   // 方案里带竖图比例 → 自动勾上「横竖分开设置」并把第二个下拉填好；
   // 老方案（只有 cropRatio）保持不勾，行为与拆分前一致
   if ($('opt-cropsplit')) {
     $('opt-cropsplit').checked = !!o.cropRatioPort;
     $('opt-cropratio-port').value = o.cropRatioPort || '';
-    $('cropratio-port-hint').textContent = o.cropRatioPort ? '智能裁剪（保留细节多的一侧）' : '';
-    updateCropSplitUI();
+    updateCropSplitUI(); // 标签/选项组收窄/提示都在这里统一收口
+  } else if ($('opt-cropratio')) {
+    cropHintRefresh();
   }
   if ($('opt-maxedge')) $('opt-maxedge').value = o.maxLongEdge || '';
   if (o.autoColor && !$('opt-autocolor').disabled) $('opt-autocolor').checked = true;
@@ -1155,17 +1168,27 @@ function updateAutoColorUI() {
     : '没有纯黑白 logo 的分组：把黑白 logo 单独放一组即可启用';
 }
 
-// 输出裁剪：勾了「横竖分开设置」就露出竖图那个下拉；不勾则只有横图那个可用，
-// 它选的比例两个方向都套用（即默认行为与拆分成两个下拉之前完全一致）
+// 输出裁剪：勾了「横竖分开设置」就露出竖图下拉，并把第一个下拉收窄为只管横图
+//（藏掉竖图选项组、标签改名）；不勾则共用一个下拉，选中的比例只作用于对应方向
 function updateCropSplitUI() {
   const split = $('opt-cropsplit').checked;
   $('cropsplit-extra').classList.toggle('hidden', !split);
-  if (!split) {
+  const portGroup = $('opt-cropratio').querySelector('optgroup[label="竖图"]');
+  if (portGroup) portGroup.hidden = split;
+  $('cropratio-label').textContent = split ? '横图裁剪' : '输出裁剪';
+  if (split) {
+    // 共用下拉里选的若是竖图比例：拆分后它归「竖图裁剪」管，搬过去而不是悄悄丢掉
+    if (/^port@/.test($('opt-cropratio').value)) {
+      if (!$('opt-cropratio-port').value) $('opt-cropratio-port').value = $('opt-cropratio').value;
+      $('opt-cropratio').value = '';
+    }
+  } else {
     // 收起时清掉竖图那个值，避免它留在 payload 里却看不见
     $('opt-cropratio-port').value = '';
-    $('cropratio-port-hint').textContent = '';
-    refreshDD($('opt-cropratio-port'));
   }
+  cropHintRefresh();
+  refreshDD($('opt-cropratio'));
+  refreshDD($('opt-cropratio-port'));
 }
 
 // ---------- 样式预览（单张实时：任一分组参数变化都重新合成示例图） ----------
@@ -1608,9 +1631,14 @@ function bindPreviewOn(selector, ev = 'input') {
 
 // 裁剪提示文案：刻意压到 14 字以内（168px 容器一行只放得下 14 字，实测），
 // 换行会让 .field 变高。两个裁剪下拉共用同一条文案，各更新自己那一格。
+// 输出裁剪提示：讲清 land@ / port@ 前缀的方向 scope（旧版这里写死「智能裁剪…」，
+// 与旁边「裁剪方式」下拉的选中项重复，选了居中也照旧显示）。拆分后两个下拉的标签
+// 已各自写明方向，scope 不言自明，提示不再需要
 function cropHintRefresh() {
-  $('cropratio-hint').textContent = $('opt-cropratio').value ? '智能裁剪（保留细节多的一侧）' : '';
-  $('cropratio-port-hint').textContent = $('opt-cropratio-port').value ? '智能裁剪（保留细节多的一侧）' : '';
+  const v = $('opt-cropratio').value;
+  const scope = !v ? '' : v.startsWith('land@') ? '只作用于横图，竖图保持原样'
+    : v.startsWith('port@') ? '只作用于竖图，横图保持原样' : '横图、竖图都裁到此比例';
+  $('cropratio-hint').textContent = $('opt-cropsplit').checked ? '' : scope;
 }
 
 // ---------- 来源模式切换 ----------
@@ -2795,13 +2823,16 @@ function init() {
   bindPreviewOn('#opt-cropanchor', 'change');
   $('opt-autocolor').addEventListener('change', refreshPreview);
   $('opt-cropratio').addEventListener('change', cropHintRefresh);
-  $('opt-cropratio-port').addEventListener('change', cropHintRefresh);
-  // 横竖分开设置：不勾选时只看左边（横图）那个下拉，它的比例两个方向都套用
+  // 横竖分开设置：切换会收窄/展开共用下拉，还可能搬移竖图比例，就绪判定跟着重算
   $('opt-cropsplit').addEventListener('change', () => {
     updateCropSplitUI();
     refreshPreview();
+    updateRun();
   });
-  $('opt-format').addEventListener('change', () => { $('quality-wrap').style.opacity = ['jpeg', 'webp'].includes($('opt-format').value) ? 1 : .4; refreshPreview(); });
+  // 质量只对 jpeg/webp 输出生效：非这类格式时整块压暗；进页面时也先按当前格式算一遍
+  const applyQualityDim = () => { $('quality-wrap').style.opacity = ['jpeg', 'webp'].includes($('opt-format').value) ? 1 : .4; };
+  $('opt-format').addEventListener('change', () => { applyQualityDim(); refreshPreview(); });
+  applyQualityDim();
   // 水印类型标签页：两类二选一，状态记住；旧存档的 exif/frame 键迁移为合并后的 text 页
   document.querySelectorAll('#wm-layer-tabs .tab').forEach((b) => {
     b.addEventListener('click', () => {
