@@ -460,8 +460,14 @@ select.dd-native { position: absolute; width: 1px; height: 1px; opacity: 0; poin
 .frame-preset.on span { color: var(--pri-dk); font-weight: 600; }
 
 /* ③ 输出设置的小节标题：输出画面（裁剪/长边）与输出文件（格式/质量）分属两类 */
-.outsec { margin: 6px 0 2px; font-size: 12px; font-weight: 700; color: var(--muted); }
+.outsec { margin: 14px 0 8px; font-size: 12px; font-weight: 700; color: var(--muted); }
+/* 分区间的弱分隔线：LR 导出对话框各分区靠一条浅线隔开，扫读时一眼一段。
+   第一个 outsec（紧贴 h2）不需要线 */
+.card h2 + .outsec { margin-top: 2px; }
+.card > .outsec:not(:first-of-type) { border-top: 1px dashed var(--border-subtle); padding-top: 12px; }
 .outsec small { font-weight: normal; color: var(--text-3); margin-left: 6px; }
+/* 主操作行：与上方分区拉开距离（这是整个卡片的落点，不该贴着上一行开关） */
+.run-row { margin-top: 14px; }
 
 /* 文案生成 */
 .copy-preview img { max-width: 260px; max-height: 260px; border-radius: 6px; margin-top: 8px; }

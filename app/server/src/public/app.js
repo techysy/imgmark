@@ -2181,7 +2181,17 @@ async function pollJob(jobId) {
     const lines = (j.results || []).slice(-200).map((r) =>
       `<div class="${r.ok ? 'done' : 'fail'}">${r.ok ? '✓' : '✗'} ${esc(r.name)}${r.ok ? '' : '  ' + esc(r.error)}</div>`);
     if (j.status === 'done' && j.dirKind !== 'upload' && j.outputDir) {
-      lines.push(`<div class="done">输出目录：${esc(j.outputDir)}</div>`);
+      // 「打开文件夹」：桌面版走原生文件管理器；浏览器端 download 属性触发不了目录打开，
+      // 就只显示路径。勾了「完成后打开文件夹」的本地任务自动打开一次
+      lines.push(`<div class="done">输出目录：${esc(j.outputDir)}${native ? ` <button type="button" class="btn tiny" id="open-outdir">打开文件夹</button>` : ''}</div>`);
+      if (native) {
+        const ob = $('open-outdir');
+        if (ob) ob.addEventListener('click', () => native.openPath(j.outputDir));
+      }
+      if ($('opt-openafter') && $('opt-openafter').checked && j.ok > 0 && !j._openedOnce) {
+        j._openedOnce = true; // 轮询可能多轮，只自动打开一次
+        if (native) native.openPath(j.outputDir);
+      }
     }
     if (j.status === 'done' && j.dirKind === 'upload') {
       (j.results || []).forEach((r, i) => { if (r.ok) lines.push(`<div><a href="${apiUrl(`/api/jobs/${jobId}/file/${i}`)}" style="color:#7dd3fc">⬇ ${esc(r.name)}</a></div>`); });
@@ -3159,6 +3169,13 @@ function init() {
 
   // 输出
   bindRenameDialog();
+  // 完成后打开文件夹：纯浏览器没有文件管理器可调，禁用并说明；桌面版记住勾选偏好
+  if ($('opt-openafter')) {
+    const oa = $('opt-openafter');
+    if (!native) { oa.disabled = true; oa.parentElement.title = '仅桌面版支持（浏览器无法打开本地文件夹）'; }
+    else oa.checked = localStorage.getItem('imgmark_openafter') === '1';
+    oa.addEventListener('change', () => localStorage.setItem('imgmark_openafter', oa.checked ? '1' : '0'));
+  }
   $('opt-overwrite').addEventListener('change', () => {
     $('outdir-wrap').style.opacity = $('opt-overwrite').checked ? .4 : 1;
     $('opt-outdir').disabled = $('opt-overwrite').checked;

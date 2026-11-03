@@ -344,17 +344,50 @@
       </div>
     </div>
 
-    <!-- ③ 输出设置 -->
+    <!-- ③ 输出设置：LR 导出对话框式分区 —— 文件设置（命名/格式/质量）→ 位置（去哪/冲突怎么办）
+         → 选项（范围/后处理）。每区一条 outsec 标题，控件之间不再跨区混排 -->
     <div class="card">
       <h2>③ 输出设置</h2>
-      <!-- 输出画面 = 画布本身（裁剪决定比例、长边决定像素规模），水印的定位基准随之而定；
-           与「输出文件」（格式/质量）是两类事，分组呈现 -->
-      <div class="outsec">输出画面 <small>裁剪与长边上限，决定水印的定位基准</small></div>
+
+      <div class="outsec">文件设置 <small>命名 · 格式 · 画质</small></div>
+      <!-- 重命名：入口只占一个按钮，模板编辑进弹窗（token 面板/示例/命名预设都在弹窗里） -->
+      <div class="row-inline wrap" id="rename-row">
+        <button id="rename-open" class="btn" aria-haspopup="dialog">重命名设置…</button>
+        <span id="rename-summary" class="notes" style="margin-top:0">未启用（输出 原名_wm）</span>
+      </div>
+      <!-- 质量只对 JPEG/WebP 生效（保持原格式/PNG 时压暗）；「体积优先」跟质量挨在一起才读得通 -->
+      <div class="row">
+        <div class="field" id="quality-wrap">
+          <label>输出质量 <b id="q-v">90</b></label>
+          <input type="range" id="opt-quality" min="50" max="100" value="90">
+          <label title="mozjpeg 编码：JPEG 体积小约 10-15%，但处理速度慢约 5 倍"><input type="checkbox" id="opt-mozjpeg"> JPEG 体积优先（更慢）</label>
+        </div>
+        <div class="field">
+          <label>输出格式</label>
+          <select id="opt-format">
+            <option value="auto">保持原格式</option>
+            <option value="png">PNG</option>
+            <option value="jpeg">JPEG</option>
+            <option value="webp">WebP</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="outsec">输出位置 <small>去哪里 · 重名怎么办</small></div>
+      <div class="row-inline wrap">
+        <span id="outdir-wrap">输出到（子目录名或完整路径）<input type="text" id="opt-outdir" class="path-input short" value="_watermarked"></span>
+        <button id="outdir-pick" class="btn hidden">选择文件夹</button>
+      </div>
+      <div class="row-inline wrap">
+        <label class="check danger" title="直接改写原图片文件，不可恢复；勾选后强制保持原格式"><input type="checkbox" id="opt-overwrite"> 覆盖原图（危险）</label>
+        <label class="check" title="本地数据库身份命中且输出仍在，或输出文件已存在时跳过，避免重复输出水印图；重命名开启时只按数据库校验"><input type="checkbox" id="opt-skipdone"> 跳过已处理</label>
+        <label class="check" title="任务完成后在文件管理器里打开输出目录"><input type="checkbox" id="opt-openafter"> 完成后打开文件夹</label>
+      </div>
+
+      <div class="outsec">画面调整 <small>裁剪与长边上限，决定水印的定位基准</small></div>
       <!-- 裁剪一行三个同级控件：比例、取景方式、长边上限并排。
-           取景方式（裁剪方式）是横竖共用的全局项 —— 旧版把它夹在「横图裁剪」和「竖图裁剪」
-           堆叠中间，看着像横竖各自的设置之一，很怪；拆出来并列后横竖拆分整块下移。
            不勾「横竖分开设置」时共用一个下拉：选项带 land@ / port@ 前缀，只对相应方向的
-           图片生效、另一方向原样输出（见 watermark.js parseCropRatio），hint 负责讲清这层；
+           图片生效、另一方向原样输出（见 watermark.js parseCropRatio）；
            勾上后第一个下拉收窄为只管横图（竖图选项组藏掉），竖图下拉在勾选行就地出现。 -->
       <div class="row">
         <div class="field" id="cropratio-wrap">
@@ -410,44 +443,14 @@
           </select>
         </span>
       </div>
-      <div class="outsec">输出文件 <small>格式与质量</small></div>
-      <!-- 输出质量 + 输出格式同排：质量滑杆与 JPEG 体积优先在左（要宽），格式下拉在右。
-           格式跟在质量后面 —— 「体积优先」这个开关本来就只对 JPEG 生效，两者挨在一起才读得通。 -->
-      <div class="row">
-        <div class="field" id="quality-wrap">
-          <label>输出质量 <b id="q-v">90</b></label>
-          <input type="range" id="opt-quality" min="50" max="100" value="90">
-          <label title="mozjpeg 编码：JPEG 体积小约 10-15%，但处理速度慢约 5 倍"><input type="checkbox" id="opt-mozjpeg"> JPEG 体积优先（更慢）</label>
-        </div>
-        <div class="field">
-          <label>输出格式</label>
-          <select id="opt-format">
-            <option value="auto">保持原格式</option>
-            <option value="png">PNG</option>
-            <option value="jpeg">JPEG</option>
-            <option value="webp">WebP</option>
-          </select>
-        </div>
-      </div>
-      <!-- 第一行只放「输出到哪」：目录 + 危险开关挨着它（覆盖原图一勾，上面的输入框就失效）；
-           第二行是三个处理开关（作用范围 / 跳过条件），说明收进悬停提示，不再拖长整行 -->
-      <div class="row-inline wrap">
-        <span id="outdir-wrap">输出到（子目录名或完整路径）<input type="text" id="opt-outdir" class="path-input short" value="_watermarked"></span>
-        <button id="outdir-pick" class="btn hidden">选择文件夹</button>
-        <label class="check danger" title="直接改写原图片文件，不可恢复；勾选后强制保持原格式"><input type="checkbox" id="opt-overwrite"> 覆盖原图（危险）</label>
-      </div>
-      <!-- 重命名：入口只占一个按钮（行内空间有限），模板编辑进弹窗 —— token 面板、
-           示例预览、保存都有了舒展的位置。当前模板显示在按钮旁的文字里 -->
-      <div class="row-inline wrap" id="rename-row">
-        <button id="rename-open" class="btn" aria-haspopup="dialog">重命名设置…</button>
-        <span id="rename-summary" class="notes" style="margin-top:0">未启用（输出 原名_wm）</span>
-      </div>
+
+      <div class="outsec">处理范围 <small>扫哪些图 · 要不要叠水印</small></div>
       <div class="row-inline wrap">
         <label class="check"><input type="checkbox" id="opt-recursive"> 包含子目录</label>
-        <label class="check" title="不叠任何水印，只应用输出裁剪、长边上限与格式转换"><input type="checkbox" id="opt-exportonly"> 仅导出（不叠水印）</label>
-        <label class="check" title="本地数据库身份命中且输出仍在，或输出文件已存在时跳过，避免重复输出水印图；重命名开启时只按数据库校验"><input type="checkbox" id="opt-skipdone"> 跳过已处理</label>
+        <label class="check" title="不叠任何水印，只应用裁剪、长边上限、格式与重命名"><input type="checkbox" id="opt-exportonly"> 仅导出（不叠水印）</label>
       </div>
-      <div class="row-inline">
+
+      <div class="row-inline run-row">
         <button id="run" class="btn primary big" disabled>开始处理</button>
         <span id="run-hint" class="muted">先配置水印样式和图片来源</span>
       </div>

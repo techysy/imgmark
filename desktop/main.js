@@ -273,6 +273,13 @@ ipcMain.handle('save-image', async (_e, payload) => {
   return { saved: true, path: r.filePath };
 });
 
+// 在系统文件管理器里打开输出目录（批量完成后的「完成后打开文件夹」用）
+ipcMain.handle('open-path', async (_e, dir) => {
+  if (typeof dir !== 'string' || !dir) return { opened: false };
+  const r = await shell.openPath(dir);
+  return { opened: !r, error: r || undefined };
+});
+
 app.whenReady().then(async () => {
   app.setAppUserModelId('cn.techysy.imgmark');
   try { await startServer(); } catch (e) {
