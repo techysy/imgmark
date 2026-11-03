@@ -511,10 +511,21 @@ select.dd-native { position: absolute; width: 1px; height: 1px; opacity: 0; poin
 .btn.danger:hover { opacity: .88; color: #fff; }
 
 /* ---------- 输出重命名弹窗（与全局确认框同款遮罩，内容更宽） ---------- */
-.rename-box { width: min(460px, calc(100vw - 48px)); }
+.rename-box { width: min(480px, calc(100vw - 48px)); }
 .rename-title { font-size: 13px; font-weight: 700; margin-bottom: 12px; }
-.rename-tokens { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 2px; }
+.rename-sec { font-size: 12px; font-weight: 700; color: var(--muted); margin: 12px 0 6px; }
+.rename-sec small { font-weight: normal; color: var(--text-3); margin-left: 6px; }
+.rename-tokens { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 2px; }
 .rename-tokens .btn { font-family: ui-monospace, Consolas, monospace; }
+/* 开关态：模板里已有的 token 高亮（再点删除） */
+.rename-tokens .btn.on { background: color-mix(in srgb, var(--pri) 14%, transparent); border-color: var(--pri); color: var(--pri-dk); font-weight: 650; }
+/* 命名预设清单：点名字套用，× 删除 */
+.rename-presets { display: flex; flex-wrap: wrap; gap: 6px; }
+.rp-item { display: inline-flex; align-items: stretch; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.rp-use { border: 0; background: var(--surface-2); padding: 4px 10px; font-size: 12px; cursor: pointer; color: var(--txt); }
+.rp-use:hover { background: var(--hover); color: var(--pri-dk); }
+.rp-del { border: 0; border-left: 1px solid var(--border-subtle); background: transparent; padding: 4px 7px; font-size: 12px; cursor: pointer; color: var(--muted); }
+.rp-del:hover { background: var(--bad); color: #fff; }
 /* 汇总行：模板长了单行截断，完整内容悬停可见 */
 #rename-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 420px; }
 

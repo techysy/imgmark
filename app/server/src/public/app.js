@@ -1958,6 +1958,8 @@ function renameSummaryRefresh() {
 function openRenameDialog() {
   $('rename-input').value = state.renameTemplate || '';
   renameSampleRefresh();
+  renameTokensRender();
+  renamePresetsRender();
   $('rename-dlg').classList.remove('hidden');
   $('rename-input').focus();
 }
@@ -1970,21 +1972,72 @@ function renameSampleRefresh() {
   el.innerHTML = r.ok ? esc(r.text) : `<span style="color:var(--bad)">${esc(r.text)}</span>`;
 }
 
+// 命名预设（本机 localStorage）：ReNamer 式预置清单 —— 存一批常用模板（eos7 x5、数码日期…），
+// 点选用、悬停 × 删。与「方案」互不影响：方案存的是整套水印+命名，预设只是命名这一件
+const RENAME_PRESETS_KEY = 'imgmark_rename_presets';
+function renamePresetsLoad() {
+  try { return JSON.parse(localStorage.getItem(RENAME_PRESETS_KEY) || '[]'); } catch { return []; }
+}
+function renamePresetsSave(list) { localStorage.setItem(RENAME_PRESETS_KEY, JSON.stringify(list.slice(0, 20))); }
+
+function renamePresetsRender() {
+  const box = $('rename-presets');
+  if (!box) return;
+  const list = renamePresetsLoad();
+  box.innerHTML = list.length ? list.map((p, i) =>
+    `<span class="rp-item" data-i="${i}"><button type="button" class="rp-use" data-i="${i}" title="点击套用">${esc(p.name)}</button><button type="button" class="rp-del" data-i="${i}" title="删除预设">×</button></span>`).join('')
+    : '<span class="notes" style="margin:0">还没有预设：填好模板后在下面存一个</span>';
+  box.querySelectorAll('.rp-use').forEach((b) => b.addEventListener('click', () => {
+    const p = renamePresetsLoad()[+b.dataset.i];
+    if (!p) return;
+    $('rename-input').value = p.template;
+    renameSampleRefresh();
+    renameTokensRender();
+  }));
+  box.querySelectorAll('.rp-del').forEach((b) => b.addEventListener('click', async () => {
+    const list2 = renamePresetsLoad();
+    const p = list2[+b.dataset.i];
+    if (p && !(await appConfirm(`删除预设「${p.name}」？`, { okText: '删除', danger: true }))) return;
+    list2.splice(+b.dataset.i, 1);
+    renamePresetsSave(list2);
+    renamePresetsRender();
+  }));
+}
+
+// token 面板：开关式 —— 模板里已有的 token 高亮，再点从模板里删掉，杜绝「点了多次插了多个」。
+// 删除时连带清掉紧邻的分隔符（_ 或 -），避免留下 eos7___520 这种残串
+function renameTokensRender() {
+  const tpl = $('rename-input').value;
+  $('rename-tokens').querySelectorAll('[data-token]').forEach((b) => {
+    b.classList.toggle('on', tpl.includes(b.dataset.token));
+  });
+}
+
+function renameTokenToggle(token) {
+  const inp = $('rename-input');
+  if (inp.value.includes(token)) {
+    // 已有 → 删除（连带一个紧邻分隔符）
+    let s = inp.value.split(token).join('');
+    s = s.replace(/([_-]){2,}/g, '$1').replace(/^[_-]+|[_-]+$/g, '');
+    inp.value = s;
+  } else {
+    // 没有 → 追加到模板末尾（胶片式命名是「机身_胶卷_冲扫_序号」的固定次序，追加比插光标处更符合直觉）
+    inp.value = (inp.value.trimEnd() && !/[_-]$/.test(inp.value.trimEnd())
+      ? inp.value.trimEnd() + '_' : inp.value) + token;
+  }
+  inp.focus();
+  renameSampleRefresh();
+  renameTokensRender();
+}
+
 function bindRenameDialog() {
   if (! $('rename-open')) return;
-  // token 面板：点一下把 token 插进输入框光标处（不覆盖已有内容）
+  // token 面板：开关式（高亮 = 已在模板里，再点删除）
   $('rename-tokens').innerHTML = RENAME_TOKENS.map(([t, label]) =>
-    `<button type="button" class="btn tiny ghost" data-token="${t}" title="${label}">${t}</button>`).join('');
-  $('rename-tokens').querySelectorAll('[data-token]').forEach((b) => b.addEventListener('click', () => {
-    const inp = $('rename-input');
-    const at = inp.selectionEnd ?? inp.value.length;
-    inp.value = inp.value.slice(0, at) + b.dataset.token + inp.value.slice(inp.selectionStart ?? at);
-    inp.focus();
-    const pos = at + b.dataset.token.length;
-    inp.setSelectionRange(pos, pos);
-    renameSampleRefresh();
-  }));
-  $('rename-input').addEventListener('input', renameSampleRefresh);
+    `<button type="button" class="btn tiny ghost rt-token" data-token="${t}" title="${label}">${t}</button>`).join('');
+  $('rename-tokens').querySelectorAll('[data-token]').forEach((b) =>
+    b.addEventListener('click', () => renameTokenToggle(b.dataset.token)));
+  $('rename-input').addEventListener('input', () => { renameSampleRefresh(); renameTokensRender(); });
   $('rename-open').addEventListener('click', openRenameDialog);
   $('rename-save').addEventListener('click', () => {
     const tpl = renameTplValidate($('rename-input').value);
@@ -1998,6 +2051,18 @@ function bindRenameDialog() {
     renameSummaryRefresh();
     closeRenameDialog();
   });
+  // 命名预设：存当前模板 / 点选用 / × 删除
+  $('rename-preset-save').addEventListener('click', () => {
+    const tpl = renameTplValidate($('rename-input').value);
+    if (tpl === null || !tpl) { renameSampleRefresh(); return; }
+    const name = $('rename-preset-name').value.trim() || tpl.slice(0, 20);
+    const list = renamePresetsLoad().filter((p) => p.template !== tpl);
+    list.unshift({ name, template: tpl });
+    renamePresetsSave(list);
+    $('rename-preset-name').value = '';
+    renamePresetsRender();
+  });
+  renamePresetsRender();
   $('rename-dlg').querySelector('[data-act="cancel"]').addEventListener('click', closeRenameDialog);
   // 点遮罩空白处关闭（与全局确认框一致）；Esc 同理
   $('rename-dlg').addEventListener('click', (e) => { if (e.target === $('rename-dlg')) closeRenameDialog(); });

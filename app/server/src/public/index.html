@@ -628,8 +628,8 @@
   </div>
 </div>
 
-<!-- 输出重命名设置：居中弹窗（与全局确认框同款遮罩）。token 点一下插进输入框光标处，
-     示例行即时预览最终文件名；清空保存 = 关闭重命名（回到 原名_wm） -->
+<!-- 输出重命名设置：居中弹窗（与全局确认框同款遮罩）。token 开关式（已插入的高亮，
+     再点删除，不会重复插）；命名预设存本机 localStorage（ReNamer 式预置清单，点选用） -->
 <div class="app-dlg hidden" id="rename-dlg">
   <div class="app-dlg-box rename-box" role="dialog" aria-modal="true" aria-label="输出重命名设置">
     <div class="rename-title">输出重命名</div>
@@ -638,9 +638,16 @@
       <input type="text" id="rename-input" placeholder="如 eos7_5207_X5_{n:3}" maxlength="120" style="width:100%">
       <div id="rename-sample" class="notes"></div>
     </div>
+    <div class="rename-sec">插入变量 <small>点一下插入，再点删除（高亮 = 模板里已有）</small></div>
     <div class="rename-tokens" id="rename-tokens"></div>
-    <div class="notes">数码建议 {model}_{date}_{n:3}；胶片方案直接写字面量+{n:3}。
-模板存在方案里，恢复方案时一并生效。</div>
+    <div class="rename-sec">命名预设 <small>存在本机浏览器，与方案互不影响</small></div>
+    <div class="rename-presets" id="rename-presets"></div>
+    <div class="row-inline" style="gap:6px;margin-top:8px">
+      <input type="text" id="rename-preset-name" placeholder="预设名，如 eos7 x5" maxlength="40" class="path-input short" style="flex:1;min-width:0">
+      <button type="button" class="btn tiny" id="rename-preset-save">存为预设</button>
+    </div>
+    <div class="notes">数码建议 {model}_{date}_{n:3}；胶片直接写字面量+{n:3}。
+模板存进方案后随方案恢复；预设只在本机。</div>
     <div class="app-dlg-btns">
       <button type="button" class="btn ghost" id="rename-clear">停用</button>
       <button type="button" class="btn" data-act="cancel">取消</button>
