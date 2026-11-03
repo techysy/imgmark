@@ -1827,6 +1827,7 @@ async function browseFnos(dir, target = 'batch') {
 
     state.fnosPicked = dir;
     $('fnos-picked').textContent = `${dir}（${r.imageCount} 张图片，${r.writable ? '可写' : '只读'}）`;
+    $('fnos-to-cull').classList.toggle('hidden', !r.imageCount);
     $('fnos-crumbs').textContent = r.semanticPath || dir;
     $('fnos-browser').classList.remove('hidden');
     const parentBtn = r.parents && r.parents.length > 1
@@ -1867,6 +1868,7 @@ async function browseLocal(dir) {
     });
     state.localPicked = r.path;
     $('local-picked').textContent = `${r.path}（${r.imageCount} 张图片）`;
+    $('local-to-cull').classList.toggle('hidden', !r.imageCount); // 有图才值得去打分
     $('local-browser').classList.remove('hidden');
     $('local-crumbs').textContent = r.path;
     $('local-entries').innerHTML =
@@ -1879,8 +1881,42 @@ async function browseLocal(dir) {
     }));
     updateRun();
   } catch (e) {
+    $('local-to-cull').classList.add('hidden');
     $('local-picked').innerHTML = `<span style="color:var(--bad)">✗ ${esc(e.message)}</span>`;
   }
+}
+
+// 批量 → 选图的闭环：把当前选中的目录带去选图页并直接加载缩略图 ——
+// 打完星回来勾「只处理选星图片」即可只跑选中的
+function goCullForPicked(dir) {
+  if (!dir) return;
+  $('cull-dir').value = dir;
+  cullGrid.filter = 'all';
+  $('cull-filter').value = 'all';
+  goView('cull');
+  loadCullGrid();
+}
+
+// 「只处理选星图片」的档位说明：星级取选图页的过滤档；和选图目录一致时显示档位，
+// 不一致时提示先去选图页对准目录 —— 档位跟着目录走，避免 A 目录的星星套在 B 目录上
+function syncMinRatingNote() {
+  const note = $('opt-minrating-note');
+  if (!note) return;
+  const on = $('opt-minrating').checked;
+  note.classList.toggle('hidden', !on);
+  if (!on) { note.textContent = ''; return; }
+  const filter = cullGrid.filter;
+  if (filter === 'all') {
+    note.textContent = '⚠ 选图页过滤档是「全部」= 全部图都处理（等于没筛）。先去选图页选好星级档';
+    return;
+  }
+  const cullDir = $('cull-dir').value.trim();
+  const src = currentSource();
+  const srcDir = src && (src.inputDir || '');
+  const stars = '★'.repeat(+filter);
+  note.textContent = (srcDir && cullDir && srcDir === cullDir)
+    ? `只处理 ${stars} 及以上（与选图页过滤档一致）`
+    : `档位 ${stars} 来自选图页（${cullDir || '未选目录'}）——与当前来源不一致，确认是同一批图`;
 }
 
 // ---------- 运行 ----------
@@ -2141,6 +2177,8 @@ async function run() {
     exportOnly,
     skipProcessed: $('opt-skipdone').checked && !$('opt-overwrite').checked,
     recursive: $('opt-recursive').checked && src.mode !== 'local-files',
+    // 只处理选星图片：星级档取选图页的过滤档（all 时不该勾——勾了也按不过滤发 0）
+    minRating: $('opt-minrating').checked && cullGrid.filter !== 'all' ? +cullGrid.filter : 0,
     overwrite,
     outputDir: overwrite ? null : $('opt-outdir').value.trim() || null,
   };
@@ -2602,8 +2640,16 @@ function bindLlmSettings() {
 }
 
 // ---------- 快速打星：缩略图网格，点星 / 键盘即刻写 sidecar ----------
-const cullGrid = { items: [], focus: -1 };
+// filter：星级过滤档（'all' 或 1-5）。过滤只影响网格显示与「只处理选星图片」的批量档位，
+// items 永远是全量数据（打星写入的 file 定位不随过滤变化）
+const cullGrid = { items: [], focus: -1, filter: 'all' };
 function gridStatus(msg) { $('cull-grid-status').textContent = msg || ''; }
+
+// 当前过滤档下的可见项（原数组索引），渲染与键盘导航都走这份
+function cullVisibleIdx() {
+  const min = cullGrid.filter === 'all' ? 0 : +cullGrid.filter;
+  return cullGrid.items.map((it, i) => (it.rating >= min ? i : -1)).filter((i) => i >= 0);
+}
 
 async function loadCullGrid() {
   const dir = $('cull-dir').value.trim();
@@ -2613,6 +2659,7 @@ async function loadCullGrid() {
     const r = await api(`/api/cull/list?dir=${encodeURIComponent(dir)}${$('cull-recursive').checked ? '&recursive=1' : ''}`);
     cullGrid.items = r.files;
     cullGrid.focus = -1;
+    $('cull-filter-box').classList.toggle('hidden', !r.files.length);
     renderCullGrid();
     gridStatus(r.files.length ? `共 ${r.files.length} 张 · 点缩略图选中，键盘 1-5 打星` : '目录里没有图片');
   } catch (e) { gridStatus(e.message); }
@@ -2620,23 +2667,36 @@ async function loadCullGrid() {
 
 function renderCullGrid() {
   const box = $('cull-grid');
+  const vis = cullVisibleIdx();
+  // 过滤计数：X/Y 张（Y 是目录全量）
+  const fc = $('cull-filter-count');
+  if (fc) fc.textContent = cullGrid.filter === 'all' ? ''
+    : `显示 ${vis.length}/${cullGrid.items.length} 张`;
   if (!cullGrid.items.length) { box.innerHTML = ''; return; }
-  box.innerHTML = cullGrid.items.map((it, i) => `
-    <div class="cull-tile${i === cullGrid.focus ? ' focus' : ''}" data-i="${i}" tabindex="0">
+  if (!vis.length) {
+    box.innerHTML = '<div class="notes">这个过滤档下没有图片 —— 星级打低一点，或切回「全部」</div>';
+    return;
+  }
+  box.innerHTML = vis.map((idx, k) => {
+    const it = cullGrid.items[idx];
+    return `
+    <div class="cull-tile${k === cullGrid.focus ? ' focus' : ''}" data-idx="${idx}" tabindex="0">
       <img loading="lazy" src="${apiUrl(`/api/cull/thumb?file=${encodeURIComponent(it.file)}`)}" alt="">
       <div class="cull-tile-overlay">
         <div class="cull-tile-name" title="${esc(it.file)}">${esc(truncMid(it.name, 17))}</div>
-        <div class="cull-tile-stars" data-i="${i}">
+        <div class="cull-tile-stars" data-i="${idx}">
           ${[1, 2, 3, 4, 5].map((n) => starBtn(n, it.rating)).join('')}
         </div>
       </div>
-    </div>`).join('');
+    </div>`;
+  }).join('');
 }
 
 // 只刷新一张卡片的星星与聚焦态 —— 打星/翻页都只动一张卡，
-// 全量重建网格会让 830+ 张缩略图每次按键都重新挂 DOM、重新请求
+// 全量重建网格会让 830+ 张缩略图每次按键都重新挂 DOM、重新请求。
+// 参数是 items 原始索引（DOM 上用 data-idx 定位，过滤后 DOM 位置 ≠ 索引）
 function refreshCullTile(i) {
-  const el = $('cull-grid').children[i];
+  const el = $('cull-grid').querySelector(`[data-idx="${i}"]`);
   const it = cullGrid.items[i];
   if (!el || !it) return;
   el.classList.toggle('focus', i === cullGrid.focus);
@@ -2650,13 +2710,15 @@ async function setCullRating(i, n) {
   if (!it || it.rating === n) return;
   const prev = it.rating;
   it.rating = n;
-  refreshCullTile(i);
+  // 打星可能让卡片跨过过滤档边界：升到档内/降到档外都重渲染（卡片少，代价可忽略）
+  if (cullGrid.filter !== 'all') renderCullGrid();
+  else refreshCullTile(i);
   try {
     await api('/api/cull/set', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ file: it.file, rating: n, labels: it.labels }) });
   } catch (e) {
     it.rating = prev;
-    refreshCullTile(i);
+    if (cullGrid.filter !== 'all') renderCullGrid(); else refreshCullTile(i);
     gridStatus(e.message);
   }
 }
@@ -2693,7 +2755,7 @@ function bindCullGrid() {
     const star = e.target.closest('.cull-star');
     const tile = e.target.closest('.cull-tile');
     if (!tile) return;
-    const i = +tile.dataset.i;
+    const i = +tile.dataset.idx; // 原始索引（过滤后 DOM 位置 ≠ 索引）
     const prevFocus = cullGrid.focus;
     cullGrid.focus = i;
     if (prevFocus >= 0 && prevFocus !== i) refreshCullTile(prevFocus);
@@ -2707,11 +2769,18 @@ function bindCullGrid() {
       openCullViewer(i); // 点缩略图本体 → 全屏逐张打星
     }
   });
+  // 星级过滤：只改显示档，不动数据；「只处理选星图片」（批量页）用同一档位
+  $('cull-filter').addEventListener('change', () => {
+    cullGrid.filter = $('cull-filter').value;
+    cullGrid.focus = -1;
+    renderCullGrid();
+    syncMinRatingNote();
+  });
   // 键盘：全屏预览打开时由它接管；否则 ←→ 在网格里移动、0~5 给聚焦项打星
   document.addEventListener('keydown', (e) => {
     if (!$('view-cull').classList.contains('active')) return;
     const tag = document.activeElement && document.activeElement.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
     if (!cullGrid.items.length) return;
     const viewerOpen = !$('cull-viewer').classList.contains('hidden');
     if (viewerOpen) {
@@ -2730,19 +2799,23 @@ function bindCullGrid() {
       }
       return;
     }
+    // ←→ / Enter 沿「可见列表」移动（过滤后隐藏的卡片不参与导航）
+    const vis = cullVisibleIdx();
+    if (!vis.length) return;
+    const visPos = cullGrid.focus < 0 ? -1 : vis.indexOf(cullGrid.focus);
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       e.preventDefault();
       const prev = cullGrid.focus;
-      cullGrid.focus = Math.max(0, Math.min(cullGrid.items.length - 1,
-        (cullGrid.focus < 0 ? 0 : cullGrid.focus) + (e.key === 'ArrowRight' ? 1 : -1)));
+      const nextPos = Math.max(0, Math.min(vis.length - 1, (visPos < 0 ? 0 : visPos) + (e.key === 'ArrowRight' ? 1 : -1)));
+      cullGrid.focus = vis[nextPos];
       if (prev >= 0 && prev !== cullGrid.focus) refreshCullTile(prev);
       refreshCullTile(cullGrid.focus);
-      const el = $('cull-grid').children[cullGrid.focus];
+      const el = $('cull-grid').querySelector(`[data-idx="${cullGrid.focus}"]`);
       if (el) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     } else if (e.key === '0') {
       if (cullGrid.focus >= 0) setCullRating(cullGrid.focus, 0);
     } else if (/^[1-5]$/.test(e.key)) {
-      if (cullGrid.focus < 0) cullGrid.focus = 0;
+      if (cullGrid.focus < 0 && vis.length) cullGrid.focus = vis[0];
       const cur = cullGrid.items[cullGrid.focus]?.rating || 0;
       const to = cur === +e.key ? 0 : +e.key;
       setCullRating(cullGrid.focus, to);
@@ -3151,6 +3224,9 @@ function init() {
     if (dir) { $('local-path').value = dir; browseLocal(dir); }
   });
   $('local-browse').addEventListener('click', () => browseLocal($('local-path').value.trim()));
+  // 选好本地目录 → 一键跳选图打分（闭环入口）
+  $('local-to-cull').addEventListener('click', () => goCullForPicked(state.localPicked));
+  $('fnos-to-cull').addEventListener('click', () => goCullForPicked(state.fnosPicked));
   $('local-path').addEventListener('keydown', (e) => { if (e.key === 'Enter') browseLocal($('local-path').value.trim()); });
 
   // 上传（桌面壳：原生多选对话框，直接走 local-files 模式处理本地路径，不上传内容）
@@ -3169,6 +3245,8 @@ function init() {
 
   // 输出
   bindRenameDialog();
+  // 只处理选星图片：档位说明随勾选/选图过滤档变化
+  $('opt-minrating').addEventListener('change', syncMinRatingNote);
   // 完成后打开文件夹：纯浏览器没有文件管理器可调，禁用并说明；桌面版记住勾选偏好
   if ($('opt-openafter')) {
     const oa = $('opt-openafter');

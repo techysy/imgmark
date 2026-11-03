@@ -10,6 +10,7 @@ const { composeWatermark, composeGroups, applyResize, IMAGE_EXTS, extOf } = requ
 const { ProcessDB } = require('./db');
 const { parseExif } = require('./exif');
 const { renderRename } = require('./rename');
+const { readRatingAsync } = require('./culling');
 
 /** 源扩展名 → encodeCompose 在 format=auto 时实际写出的扩展名 */
 const AUTO_EXT = { '.jpeg': '.jpg', '.tif': '.tiff' };
@@ -126,6 +127,7 @@ async function runBatch(p) {
     db = null, skipProcessed = false, watermarkId = null,
     recursive = false, overwrite = false, suffix = '_wm', concurrency = 3,
     rename = null,
+    minRating = 0, // 选图打分联动：只处理星级 ≥ minRating 的图（0 = 不过滤；1 = 有评星即入选）
     authorizeInput = async () => {}, authorizeOutput = async () => {},
     onProgress = () => {},
   } = p;
@@ -142,9 +144,27 @@ async function runBatch(p) {
     await fs.promises.mkdir(outputDir, { recursive: true });
   }
 
+  // 两级过滤共用一份跳过清单：星级不足 / 数据库去重
+  let skipped = [];
+
+  // 选图打分联动：读每张图的评星（JPG 内嵌头部毫秒级 / 非 JPG 读同名 sidecar），
+  // 星级不足的图计入 skipped。放最前 —— 没选中的图连解码都不该发生
+  if (minRating >= 1 && minRating <= 5) {
+    const keep = [];
+    for (const f of list) {
+      let rating = 0;
+      try { rating = (await readRatingAsync(f)).rating || 0; } catch { /* 读不到当 0 星 */ }
+      if (rating >= minRating) keep.push(f);
+      else skipped.push({ input: f, output: undefined });
+    }
+    list = keep;
+    if (!list.length) {
+      return { total: 0, ok: 0, failed: 0, skipped, results: [] };
+    }
+  }
+
   // 本地数据库去重：身份命中（路径+mtime+size 且输出仍在）或输出文件已存在 → 跳过。
   // 重命名开启时名字随序号/EXIF 变，「猜输出名」不可靠，这层只信数据库身份命中
-  let skipped = [];
   if (db && skipProcessed && !overwrite) {
     const keep = [];
     for (const f of list) {

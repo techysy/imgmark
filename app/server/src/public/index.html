@@ -320,7 +320,9 @@
           <div class="crumbs" id="fnos-crumbs"></div>
           <div id="fnos-entries" class="entries"></div>
         </div>
-        <div class="picked">已选：<b id="fnos-picked">无</b></div>
+        <div class="picked">已选：<b id="fnos-picked">无</b>
+          <button id="fnos-to-cull" class="btn tiny hidden" title="跳到选图页给这个目录打星，回来可只处理选中的图">⭐ 先去选图打分</button>
+        </div>
       </div>
 
       <div id="src-local" class="src-panel hidden">
@@ -333,7 +335,10 @@
           <div class="crumbs" id="local-crumbs"></div>
           <div id="local-entries" class="entries"></div>
         </div>
-        <div class="picked">已选：<b id="local-picked">无</b></div>
+        <!-- 选好目录后的去路：直接开跑，或跳到选图页先打分（闭环：选目录 → 打星 → 回来只跑选中的） -->
+        <div class="picked">已选：<b id="local-picked">无</b>
+          <button id="local-to-cull" class="btn tiny hidden" title="跳到选图页给这个目录打星，回来可只处理选中的图">⭐ 先去选图打分</button>
+        </div>
       </div>
 
       <div id="src-upload" class="src-panel hidden">
@@ -448,6 +453,11 @@
       <div class="row-inline wrap">
         <label class="check"><input type="checkbox" id="opt-recursive"> 包含子目录</label>
         <label class="check" title="不叠任何水印，只应用裁剪、长边上限、格式与重命名"><input type="checkbox" id="opt-exportonly"> 仅导出（不叠水印）</label>
+        <!-- 选图打分联动：只处理达到星级的图（星级取选图页过滤档；JPG 星级内嵌在文件头，
+             服务端毫秒级读取）。没打星的一律跳过 —— 打分闭环的最后一块 -->
+        <label class="check" id="opt-minrating-wrap" title="只处理选图打分里达到星级的图（星级档取选图页的过滤设置）；没打星的图跳过">
+          <input type="checkbox" id="opt-minrating"> 只处理选星图片</label>
+        <span id="opt-minrating-note" class="notes hidden" style="margin-top:0"></span>
       </div>
 
       <div class="row-inline run-row">
@@ -583,8 +593,21 @@
 
       <!-- 快速打星：缩略图网格 + 直接点星（或键盘 1-5），即刻内嵌写入 -->
       <div class="outsec" style="margin-top:14px">快速打星 <small>点缩略图进全屏逐张打星 · ← → 切换、1-5 打星、Esc 退出</small></div>
-      <div class="row-inline">
+      <div class="row-inline wrap">
         <button id="cull-grid-load" class="btn">加载缩略图</button>
+        <!-- 星级过滤（与批量处理联动）：选「X 星及以上」只显示选中的图；
+             批量页勾「只处理选星图片」时按同一档星级过滤输入。all= 不过滤 -->
+        <span id="cull-filter-box" class="hidden">过滤
+          <select id="cull-filter" class="num">
+            <option value="all" selected>全部</option>
+            <option value="1">★ 以上（含未评）</option>
+            <option value="2">★★ 以上</option>
+            <option value="3">★★★ 以上</option>
+            <option value="4">★★★★ 以上</option>
+            <option value="5">仅 ★★★★★</option>
+          </select>
+          <span id="cull-filter-count" class="notes" style="margin:0"></span>
+        </span>
         <span id="cull-grid-status" class="notes" style="margin:0"></span>
       </div>
       <div id="cull-grid" class="cull-grid"></div>

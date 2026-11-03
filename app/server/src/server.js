@@ -1275,6 +1275,8 @@ app.post('/api/process', reserveProcessSlot, requestContentLengthLimit(256 * 102
         overwrite,
         suffix,
         rename,
+        // 选图打分联动：只处理达到星级的图（1-5；缺省/越界 = 不过滤）
+        minRating: Math.max(0, Math.min(5, Math.round(Number(payload.minRating) || 0))),
         concurrency: Math.max(1, Math.min(4, Number(payload.concurrency) || cfg.concurrency)),
         authorizeInput: fnosUid && mode !== 'upload' ? (file) => assertFnosPath(fnosUid, file, { roots: jobFnosRoots }) : undefined,
         authorizeOutput: fnosUid && mode !== 'upload' ? (file) => assertFnosPath(fnosUid, file, { write: true, roots: jobFnosRoots }) : undefined,
