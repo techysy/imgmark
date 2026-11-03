@@ -12,11 +12,17 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const sharp = require('sharp');
 const { IMAGE_EXTS, extOf, composeWatermark, composeGroups, applyResize } = require('./watermark');
 const { outPathFor, expectedExt, isInside, pathKey, assertOutputTarget } = require('./batch');
 const { writeFileAtomic } = require('./db');
+const { parseExif } = require('./exif');
+const { renderRename } = require('./rename');
 
 const exists = (p) => fs.promises.access(p).then(() => true, () => false);
+
+/** 重命名模板 {n} 的每监听计数（watcher 运行时状态，不进 cfg/持久化） */
+const w_renameCounter = new Map();
 
 class WatcherManager {
   /**
@@ -55,6 +61,9 @@ class WatcherManager {
       scanIntervalMs: 30000, createdAt: Date.now(), ...cfg,
     };
     cfg.id = cfg.id || crypto.randomUUID();
+    // 重命名模板的 {n}：监听没有「批」的概念，用「本次运行期间的累计处理数」当序号，
+    // 挂在 watcher 运行时上而不是 cfg（配置不可变，序号是运行状态）
+    w_renameCounter.set(cfg.id, 0);
     this._spawn(cfg, false);
     this._save();
     return this.status(cfg.id);
@@ -204,7 +213,20 @@ class WatcherManager {
         ? await composeGroups(buf, t.groups, t.options)
         : await composeWatermark(buf, t.watermark, t.options, t.watermarkAlt);
       composed.buffer = await applyResize(composed.buffer, t.options);
-      target = w.cfg.overwrite ? full : await this._freeTarget(w, full, composed.ext);
+      // 重命名模板：按本图 EXIF 渲染；{n} 用该监听的累计处理数（运行状态，重启从 1 计）
+      let renameBase = '';
+      if (w.cfg.rename) {
+        const n = (w_renameCounter.get(w.cfg.id) || 0) + 1;
+        try {
+          const meta = await sharp(buf).metadata();
+          renameBase = renderRename(w.cfg.rename, {
+            exif: parseExif(meta.exif), index: n,
+            origBase: path.basename(full, extOf(full)),
+          });
+        } catch { /* EXIF 读不到 → 空串回落原名 */ }
+        if (renameBase) w_renameCounter.set(w.cfg.id, n);
+      }
+      target = w.cfg.overwrite ? full : await this._freeTarget(w, full, composed.ext, renameBase);
       await fs.promises.mkdir(path.dirname(target), { recursive: true });
       if (!w.cfg.overwrite) await assertOutputTarget(target, w.cfg.outputDir);
       await this.authorizePath(w.cfg, full, target);
@@ -219,15 +241,15 @@ class WatcherManager {
     }
   }
 
-  _outPath(w, full, ext, tag = '') {
+  _outPath(w, full, ext, tag = '', renameBase = '') {
     return outPathFor(full, w.cfg.inputDir, w.cfg.outputDir,
-      { suffix: w.cfg.suffix, overwrite: w.cfg.overwrite, keepStructure: !!w.cfg.recursive, ext, tag });
+      { suffix: w.cfg.suffix, overwrite: w.cfg.overwrite, keepStructure: !!w.cfg.recursive, ext, tag, renameBase });
   }
 
   /** 第一个"不存在或本来就属于该源文件"的输出路径：a_wm.jpg → a(2)_wm.jpg → a(3)_wm.jpg … */
-  async _freeTarget(w, full, ext) {
+  async _freeTarget(w, full, ext, renameBase = '') {
     for (let n = 1; n < 1000; n++) {
-      const t = this._outPath(w, full, ext, n === 1 ? '' : `(${n})`);
+      const t = this._outPath(w, full, ext, n === 1 ? '' : `(${n})`, renameBase);
       const key = pathKey(t);
       if (this.reservedTargets.has(key)) continue;
       const targetExists = await exists(t);

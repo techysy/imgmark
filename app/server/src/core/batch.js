@@ -5,8 +5,11 @@
  */
 const fs = require('fs');
 const path = require('path');
+const sharp = require('sharp');
 const { composeWatermark, composeGroups, applyResize, IMAGE_EXTS, extOf } = require('./watermark');
 const { ProcessDB } = require('./db');
+const { parseExif } = require('./exif');
+const { renderRename } = require('./rename');
 
 /** 源扩展名 → encodeCompose 在 format=auto 时实际写出的扩展名 */
 const AUTO_EXT = { '.jpeg': '.jpg', '.tif': '.tiff' };
@@ -69,14 +72,18 @@ async function mapPool(items, limit, worker) {
   return results;
 }
 
-/** tag：重名时插在原名与后缀之间的序号，如 "(2)" → a(2)_wm.jpg */
-function outPathFor(file, inputDir, outputDir, { suffix, overwrite, keepStructure, ext, tag = '' }) {
+/** tag：重名时插在原名与后缀之间的序号，如 "(2)" → a(2)_wm.jpg。
+ *  renameBase：重命名模板渲染出的主名（命中时完全替换原名，后缀不再追加 ——
+ *  模板里想带 `_wm` 用户自己写，两套命名混在一起会出现 `eos7_5207_X5_1_wm` 这种双后缀） */
+function outPathFor(file, inputDir, outputDir, { suffix, overwrite, keepStructure, ext, tag = '', renameBase = '' }) {
   if (overwrite) return file;
   const rel = keepStructure ? path.relative(inputDir, file) : path.basename(file);
   const dir = path.dirname(path.join(outputDir, rel));
-  const base = path.basename(path.join(outputDir, rel), extOf(path.join(outputDir, rel)));
-  const safeSuffix = normalizeSuffix(suffix == null ? '_wm' : suffix);
-  const target = path.resolve(dir, `${base}${tag}${safeSuffix}${ext}`);
+  const originalBase = path.basename(path.join(outputDir, rel), extOf(path.join(outputDir, rel)));
+  const base = renameBase || originalBase;
+  const target = path.resolve(dir, renameBase
+    ? `${base}${tag}${ext}`
+    : `${base}${tag}${normalizeSuffix(suffix == null ? '_wm' : suffix)}${ext}`);
   if (!isInside(target, outputDir)) throw new Error('输出文件路径超出输出目录');
   if (path.resolve(target) === path.resolve(file)) throw new Error('输出路径不能覆盖输入文件');
   return target;
@@ -110,6 +117,7 @@ const pathKey = (p) => (process.platform === 'win32' || process.platform === 'da
  *   skipProcessed 跳过已输出过水印的文件（本地数据库 + 输出已存在双重校验；overwrite 时无效）
  *   options  composeWatermark 选项
  *   recursive, overwrite, suffix='_wm', concurrency=3
+ *   rename: 输出重命名模板（如 '{model}_{date}_{n}'；null/空 = 关闭，走 原名+后缀）
  *   onProgress({done,total,current,ok,error})
  */
 async function runBatch(p) {
@@ -117,6 +125,7 @@ async function runBatch(p) {
     inputDir, files = null, outputDir, watermark, watermarkAlt = null, groups = null, options = {},
     db = null, skipProcessed = false, watermarkId = null,
     recursive = false, overwrite = false, suffix = '_wm', concurrency = 3,
+    rename = null,
     authorizeInput = async () => {}, authorizeOutput = async () => {},
     onProgress = () => {},
   } = p;
@@ -133,14 +142,15 @@ async function runBatch(p) {
     await fs.promises.mkdir(outputDir, { recursive: true });
   }
 
-  // 本地数据库去重：身份命中（路径+mtime+size 且输出仍在）或输出文件已存在 → 跳过
+  // 本地数据库去重：身份命中（路径+mtime+size 且输出仍在）或输出文件已存在 → 跳过。
+  // 重命名开启时名字随序号/EXIF 变，「猜输出名」不可靠，这层只信数据库身份命中
   let skipped = [];
   if (db && skipProcessed && !overwrite) {
     const keep = [];
     for (const f of list) {
       const chk = await db.alreadyDone(f);
       let done = chk.done;
-      if (!done) {
+      if (!done && !rename) {
         try {
           const guess = outPathFor(f, inputDir, outputDir,
             { suffix, overwrite, keepStructure: recursive && !!inputDir, ext: expectedExt(f, options) });
@@ -165,17 +175,37 @@ async function runBatch(p) {
   // 同批输出重名（a.jpg 与 a.png 强制输出 JPEG 都会落到 a_wm.jpg）时后者加序号，不再互相覆盖。
   // 按排序后的列表顺序预先分配，谁带序号是确定的，与并发完成顺序无关
   const claimed = new Set();
-  const claim = (file, ext) => {
+  const claim = (file, ext, renameBase = '') => {
     for (let n = 1; ; n++) {
-      const t = outPathFor(file, inputDir, outputDir, { suffix, overwrite, keepStructure, ext, tag: n === 1 ? '' : `(${n})` });
+      const t = outPathFor(file, inputDir, outputDir, { suffix, overwrite, keepStructure, ext, tag: n === 1 ? '' : `(${n})`, renameBase });
       if (!claimed.has(pathKey(t))) { claimed.add(pathKey(t)); return t; }
     }
   };
-  const planned = overwrite ? null : list.map((f) => {
+  // 重命名模板：逐图读 EXIF 现场渲染（同批里每张图的机身/日期都可能不同）。
+  // 渲染为空（无 EXIF 等）→ renameBase 空串 → outPathFor 自动回落「原名+后缀」。
+  // EXIF 已在 compose 内解析过一次，这里再 parse 一次的代价远小于一次解码（纯字节偏移读取）
+  const renameBases = overwrite ? null : (await mapPool(list, 4, async (file, i) => {
+    if (!rename) return '';
+    try {
+      const buf = await fs.promises.readFile(file);
+      const meta = await sharp(buf).metadata();
+      const exif = parseExif(meta.exif);
+      return renderRename(rename, { exif, index: i + 1, origBase: path.basename(file, extOf(file)) });
+    } catch { return ''; }
+  })).map((r) => (r && r.ok ? r.value : ''));
+  const planned = overwrite ? null : list.map((f, i) => {
     const ext = expectedExt(f, composeOptions);
-    return { ext, target: claim(f, ext) };
+    return { ext, target: claim(f, ext, renameBases[i]) };
   });
   onProgress({ done: 0, total: list.length, current: null });
+
+  // 纯重命名（无分组、无边框、无裁剪/缩放、格式 auto）：原字节复制改名，不解码不重编码 ——
+  // 重编码一遍纯属掉画质；composeGroups 里什么都没配时本来就报「没有可合成的分组」，先拦下
+  const composeInert = !groups && !watermark
+    || (Array.isArray(groups) && !groups.length && !composeOptions.frame &&
+        !composeOptions.cropRatio && !composeOptions.cropRatioPort && !composeOptions.maxLongEdge &&
+        composeOptions.format === 'auto');
+  const pureRename = !!rename && !!outputDir && composeInert;
 
   // 逐文件实时回调进度（此前在全部完成后才统一触发，进度条会停在 0% 直到瞬间跳完）
   const settled = await mapPool(list, concurrency, async (file, i) => {
@@ -184,14 +214,20 @@ async function runBatch(p) {
       await authorizeInput(file);
       inputStat = await fs.promises.stat(file);
       const buf = await fs.promises.readFile(file);
-      const composed = groups
-        ? await composeGroups(buf, groups, composeOptions)
-        : await composeWatermark(buf, watermark, composeOptions, watermarkAlt);
-      // 裁剪已在合成内部（加水印前）生效，这里只做长边收敛
-      const buffer = await applyResize(composed.buffer, composeOptions);
-      const ext = composed.ext;
+      let buffer, ext;
+      if (pureRename) {
+        buffer = buf; // 原字节直出
+        ext = expectedExt(file, composeOptions);
+      } else {
+        const composed = groups
+          ? await composeGroups(buf, groups, composeOptions)
+          : await composeWatermark(buf, watermark, composeOptions, watermarkAlt);
+        // 裁剪已在合成内部（加水印前）生效，这里只做长边收敛
+        buffer = await applyResize(composed.buffer, composeOptions);
+        ext = composed.ext;
+      }
       // 实际格式与预判不符（如扩展名是 .png 的 JPEG 文件）时现场再分配一个不冲突的名字
-      const target = overwrite ? file : (planned[i].ext === ext ? planned[i].target : claim(file, ext));
+      const target = overwrite ? file : (planned[i].ext === ext ? planned[i].target : claim(file, ext, renameBases ? renameBases[i] : ''));
       await fs.promises.mkdir(path.dirname(target), { recursive: true });
       if (!overwrite) await assertOutputTarget(target, outputDir);
       await authorizeOutput(target);

@@ -604,8 +604,10 @@ function applyPresetData(meta) {
     cropHintRefresh();
   }
   if ($('opt-maxedge')) $('opt-maxedge').value = o.maxLongEdge || '';
+  if ($('opt-rename')) $('opt-rename').value = o.rename || '';
   if (o.autoColor && !$('opt-autocolor').disabled) $('opt-autocolor').checked = true;
   applyFrameOpt(o.frame);
+  renameHintRefresh(); // 方案带的重命名模板同步示意
   refreshDD(); // 程序改了原生 select，同步刷新自定义下拉的显示文字
   renderLogoList(); renderGroups();
   updateAutoColorUI(); refreshPreview(); updateRun();
@@ -1548,6 +1550,8 @@ function options() {
       ? ($('opt-cropratio-port').value || null) : null,
     // 输出长边上限：空/0 = 不限（服务端 null = 保持原始尺寸）
     maxLongEdge: $('opt-maxedge') ? Math.max(0, Math.round(+$('opt-maxedge').value) || 0) || null : null,
+    // 输出重命名模板（如 '{model}_{date}_{n}'）；空 = 走 原名_wm
+    rename: ($('opt-rename') && $('opt-rename').value.trim()) || null,
     frame: frameDef(),
   };
 }
@@ -1893,9 +1897,10 @@ function updateRun() {
   };
   const active = ['logo', 'text'].filter((k) => state.layers[k]);
   const styleReady = active.length > 0 && active.every((k) => ready[k]);
-  // 仅导出：不需要任何水印样式，有输出动作（裁剪/长边/格式）即可跑
+  // 仅导出：不需要任何水印样式，有输出动作（裁剪/长边/格式/重命名）即可跑
   const exportOnly = !!$('opt-exportonly') && $('opt-exportonly').checked;
-  const hasExportAction = !!(options().cropRatio || options().cropRatioPort || options().maxLongEdge || ($('opt-format').value !== 'auto'));
+  const o = options();
+  const hasExportAction = !!(o.cropRatio || o.cropRatioPort || o.maxLongEdge || o.rename || ($('opt-format').value !== 'auto'));
   const ok = !!currentSource() && (exportOnly ? hasExportAction : styleReady);
   $('run').disabled = !ok;
   $('group-add').disabled = !state.logoSet; // 有 logo 才能建分组
@@ -1903,11 +1908,32 @@ function updateRun() {
   const pending = active.find((k) => !ready[k]);
   $('run-hint').textContent = ok ? '准备就绪'
     : !currentSource() ? '先选择图片来源'
-    : exportOnly ? '仅导出：请至少配置裁剪、长边上限或输出格式中的一项'
+    : exportOnly ? '仅导出：请至少配置裁剪、长边上限、输出格式或重命名中的一项'
     : !active.length ? '先选择一类水印'
     : pending === 'logo' ? (!state.logoSet ? 'Logo 水印：先添加 logo' : 'Logo 水印：等待水印准备…')
     : style === '' ? '文字 / 画框：先勾选要输出的字段'
     : '文字 / 画框：请选择边框样式';
+}
+
+// 重命名模板的即时示意：把模板里每个 token 换成示例值（前端本地渲染，不发请求），
+// 让用户在输入时就知道 eos7_5207_X5_001 长什么样、哪个 token 没写对
+const RENAME_SAMPLES = { model: 'EOS R6', camera: 'Canon EOS R6', brand: 'Canon', lens: 'RF24-70_F2.8',
+  date: '2026-11-03', time: '163055', dt: '2026-11-03_163055', n: '1', orig: 'IMG_0001' };
+function renameHintRefresh() {
+  const hint = $('rename-hint');
+  if (!hint) return;
+  const tpl = ($('opt-rename').value || '').trim();
+  if (!tpl) { hint.textContent = ''; return; }
+  // 与服务端 normalizeRenameTemplate 同规则的前端预检（路径分隔符 / ..）
+  if (tpl.length > 120 || /[\\/]|\.\./.test(tpl)) {
+    hint.innerHTML = '<span style="color:var(--bad)">模板不能含路径分隔符或 ..</span>';
+    return;
+  }
+  const shown = tpl.replace(/\{(\w+)(?::(\d+))?\}/g, (m, k, pad) => {
+    const v = Object.prototype.hasOwnProperty.call(RENAME_SAMPLES, k) ? RENAME_SAMPLES[k] : m;
+    return k === 'n' && pad ? v.padStart(Math.min(6, +pad), '0') : v;
+  });
+  hint.textContent = `→ 示例：${shown}.jpg`;
 }
 
 // ---------- 文件夹监听 ----------
@@ -2997,6 +3023,7 @@ function init() {
   }
 
   // 输出
+  if ($('opt-rename')) $('opt-rename').addEventListener('input', renameHintRefresh);
   $('opt-overwrite').addEventListener('change', () => {
     $('outdir-wrap').style.opacity = $('opt-overwrite').checked ? .4 : 1;
     $('opt-outdir').disabled = $('opt-overwrite').checked;

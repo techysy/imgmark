@@ -17,6 +17,8 @@ const { checkFontAvailable } = require('./core/textmark');
 const { listAvailableFonts, normalizeFontFamily, DEFAULT_FONT_FAMILY } = require('./core/fonts');
 const { formatCameraText } = require('./core/exiftext');
 const { runBatch, isInside, normalizeSuffix, listImages } = require('./core/batch');
+const { normalizeRenameTemplate, renderRename } = require('./core/rename');
+const { parseExif } = require('./core/exif');
 const { ProcessDB } = require('./core/db');
 const { WatcherManager } = require('./core/watcher');
 const { TrimAppClient } = require('./fnos/trimapp');
@@ -821,9 +823,10 @@ app.post('/api/render', reserveRenderSlot, requestContentLengthLimit(64 * 1024 *
     const set = logoSets.get(payload.watermarkId);
     if (wantsLogo && !set) return res.status(404).json({ error: 'logo 组不存在或服务已重启，请重新上传' });
     if (!groups.length && !options.frame) {
-      // 无水印单张导出：只应用裁剪 / 长边上限 / 格式（同批量的纯导出模式）
-      const plain = options.cropRatio || options.cropRatioPort || options.maxLongEdge || options.format !== 'auto';
-      if (!plain) return res.status(400).json({ error: '没有可合成的内容：请提供水印、相机参数分组、边框，或配置裁剪/长边/格式做仅导出' });
+      // 无水印单张导出：只应用裁剪 / 长边上限 / 格式 / 重命名（同批量的纯导出模式）
+      const plain = options.cropRatio || options.cropRatioPort || options.maxLongEdge ||
+        options.format !== 'auto' || !!normalizeRenameTemplate(payload.rename);
+      if (!plain) return res.status(400).json({ error: '没有可合成的内容：请提供水印、相机参数分组、边框，或配置裁剪/长边/格式/重命名做仅导出' });
     }
     const groupDefs = groups.length
       ? await resolveGroups(set || { logos: [] }, groups, options.autoColor)
@@ -836,7 +839,17 @@ app.post('/api/render', reserveRenderSlot, requestContentLengthLimit(64 * 1024 *
     const ext = composed.ext || '.jpg';
     const srcName = String(file.originalname || 'image');
     const base = path.basename(srcName, path.extname(srcName)) || 'image';
-    const outName = `${base}_wm${ext}`;
+    // 重命名模板：与批量同一套（options.rename 或 payload.rename 覆盖，{n} 单张固定为 1）；
+    // 渲染为空回落 原名_wm
+    let outName = `${base}_wm${ext}`;
+    const rename = normalizeRenameTemplate(payload.rename) || options.rename;
+    if (rename) {
+      try {
+        const meta = await sharp(file.buffer).metadata();
+        const rn = renderRename(rename, { exif: parseExif(meta.exif), index: 1, origBase: base });
+        if (rn) outName = `${rn}${ext}`;
+      } catch { /* EXIF 读不到 → 保持原名 */ }
+    }
     res.set('Content-Type', PREVIEW_MIME[ext] || 'image/jpeg');
     // 自定义头放文件名：前端 fetch 拿得到，好过从 Content-Disposition 里剥（中文名会乱码）
     res.set('X-ImgMark-Name', encodeURIComponent(outName));
@@ -1059,6 +1072,9 @@ function parseOptions(raw) {
     cropAnchor: o.cropAnchor === 'center' ? 'center' : 'smart',
     // 输出长边上限（像素）：超过的图在裁剪后等比缩小（只缩不放），0/缺省 = 保持原始尺寸
     maxLongEdge: Math.max(0, Math.min(30000, numOr(o.maxLongEdge, 0))) || null,
+    // 输出重命名模板（如 'eos7_5207_X5_{n:3}'）：放在 options 里随方案/监听整套走 ——
+    // 恢复方案时分组、选项、命名一体继承，监听绑定方案也自动带上
+    rename: normalizeRenameTemplate(o.rename),
     // 边框 / 条幅：把相机参数放进新撑出来的留白，而不是浮在画面上
     frame: normFrame(o.frame),
   };
@@ -1106,7 +1122,15 @@ app.post('/api/process', reserveProcessSlot, requestContentLengthLimit(256 * 102
       return res.status(400).json({ error: 'overwrite 必须为布尔值' });
     }
     const suffix = normalizeSuffix(payload.suffix == null ? '_wm' : payload.suffix);
+    // 输出重命名模板在 options.rename（随方案/监听走）；payload.rename 是显式覆盖入口。
+    // 覆盖值非法直接 400，别让用户以为存上了却在用旧名字
     const options = parseOptions(payload.options);
+    if (payload.rename != null && payload.rename !== '') {
+      const override = normalizeRenameTemplate(payload.rename);
+      if (!override) return res.status(400).json({ error: 'rename 模板无效：不能含路径分隔符或 ..，长度 ≤ 120' });
+      options.rename = override;
+    }
+    const rename = options.rename;
     const cfg = loadConfig();
     const overwrite = payload.overwrite === true;
     const jobId = crypto.randomUUID();
@@ -1125,10 +1149,11 @@ app.post('/api/process', reserveProcessSlot, requestContentLengthLimit(256 * 102
       groupDefs = [];
     } else if (options.cropRatio || options.cropRatioPort || options.maxLongEdge ||
                options.format !== 'auto' || payload.exportOnly === true) {
-      // 无水印纯导出：不叠任何东西，只应用输出裁剪 / 长边上限 / 格式转换。
-      // 三样都没配的「纯导出」等于原样复制，提前拦下说清楚
-      if (!options.cropRatio && !options.cropRatioPort && !options.maxLongEdge && options.format === 'auto') {
-        return res.status(400).json({ error: '仅导出模式需要至少配置裁剪、长边上限或输出格式中的一项' });
+      // 无水印纯导出：不叠任何东西，只应用输出裁剪 / 长边上限 / 格式转换 / 重命名。
+      // 四样都没配的「纯导出」等于原样复制，提前拦下说清楚
+      if (!options.cropRatio && !options.cropRatioPort && !options.maxLongEdge &&
+          options.format === 'auto' && !rename) {
+        return res.status(400).json({ error: '仅导出模式需要至少配置裁剪、长边上限、输出格式或重命名中的一项' });
       }
       groupDefs = [];
     } else {
@@ -1249,6 +1274,7 @@ app.post('/api/process', reserveProcessSlot, requestContentLengthLimit(256 * 102
         recursive: !!payload.recursive,
         overwrite,
         suffix,
+        rename,
         concurrency: Math.max(1, Math.min(4, Number(payload.concurrency) || cfg.concurrency)),
         authorizeInput: fnosUid && mode !== 'upload' ? (file) => assertFnosPath(fnosUid, file, { roots: jobFnosRoots }) : undefined,
         authorizeOutput: fnosUid && mode !== 'upload' ? (file) => assertFnosPath(fnosUid, file, { write: true, roots: jobFnosRoots }) : undefined,
@@ -1294,8 +1320,13 @@ app.get('/api/watchers', (req, res) => {
 });
 app.post('/api/watchers', express.json(), async (req, res) => {
   try {
-    const { inputDir, outputDir, recursive, suffix, watermarkId, presetId, groups, options } = req.body || {};
+    const { inputDir, outputDir, recursive, suffix, watermarkId, presetId, groups, options, rename } = req.body || {};
     if (groups != null && !Array.isArray(groups)) return res.status(400).json({ error: 'groups 必须为数组' });
+    // 显式覆盖值非法直接 400（监听是长期配置，存了个坏模板到处理时才失败更难排查）；
+    // 默认值从 options/preset 里来（parseOptions 已规范化），preset 分支不再单独回填
+    if (rename != null && rename !== '' && !normalizeRenameTemplate(rename)) {
+      return res.status(400).json({ error: 'rename 模板无效：不能含路径分隔符或 ..，长度 ≤ 120' });
+    }
     const ownerUid = fnos.isAvailable() ? gatewayUid(req) : 0;
     if (fnos.isAvailable() && !ownerUid) return res.status(403).json({ error: '请求缺少 fnOS 网关注入的用户身份' });
     const ownedWatchers = fnos.isAvailable()
@@ -1351,10 +1382,13 @@ app.post('/api/watchers', express.json(), async (req, res) => {
       await assertFnosPath(ownerUid, inDir, { roots: ownerRoots });
       await assertFnosPath(ownerUid, outDir, { write: true, roots: ownerRoots });
     }
+    // 重命名模板：方案/请求 options 里的已随 parseOptions 规范化；请求体显式 rename 优先覆盖
+    const effRename = rename != null && rename !== '' ? normalizeRenameTemplate(rename) : normalizedOptions.rename;
     const cfg = {
       inputDir: inDir, outputDir: outDir,
       recursive: !!recursive, overwrite: false,
       suffix: normalizeSuffix(suffix || '_wm'), watermarkId: effWatermarkId, presetId: presetId || null,
+      rename: effRename || null,
       ownerUid: ownerUid || null,
       authorizedRoots: ownerRoots,
       groups: wGroups.length ? wGroups : null,

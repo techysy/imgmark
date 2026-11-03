@@ -436,10 +436,16 @@
         <button id="outdir-pick" class="btn hidden">选择文件夹</button>
         <label class="check danger" title="直接改写原图片文件，不可恢复；勾选后强制保持原格式"><input type="checkbox" id="opt-overwrite"> 覆盖原图（危险）</label>
       </div>
+      <!-- 重命名模板：胶片相机式命名，如 eos7_5207_X5_{n:3} → eos7_5207_X5_001。
+           留空 = 默认 原名_wm；命中模板时 _wm 后缀不再追加（想要就写进模板） -->
+      <div class="row-inline wrap" id="rename-row">
+        <span id="rename-wrap">重命名（可 用 {model} {camera} {brand} {lens} {date} {time} {dt} {n} 或 {n:3} 补零 {orig}）<input type="text" id="opt-rename" class="path-input short" placeholder="留空 = 原名_wm" maxlength="120"></span>
+        <span id="rename-hint" class="notes" style="margin-top:0"></span>
+      </div>
       <div class="row-inline wrap">
         <label class="check"><input type="checkbox" id="opt-recursive"> 包含子目录</label>
         <label class="check" title="不叠任何水印，只应用输出裁剪、长边上限与格式转换"><input type="checkbox" id="opt-exportonly"> 仅导出（不叠水印）</label>
-        <label class="check" title="本地数据库身份命中且输出仍在，或输出文件已存在时跳过，避免重复输出水印图"><input type="checkbox" id="opt-skipdone"> 跳过已处理</label>
+        <label class="check" title="本地数据库身份命中且输出仍在，或输出文件已存在时跳过，避免重复输出水印图；重命名开启时只按数据库校验"><input type="checkbox" id="opt-skipdone"> 跳过已处理</label>
       </div>
       <div class="row-inline">
         <button id="run" class="btn primary big" disabled>开始处理</button>
