@@ -17,6 +17,7 @@ const state = {
   localPicked: null,
   uploadCount: 0,
   nativePaths: [], // 桌面壳：原生对话框选出的图片绝对路径
+  renameTemplate: '',    // 输出重命名模板（'' = 未启用，走 原名_wm）；编辑在重命名弹窗里
   sdk: null,
   fnosAvailable: false,
   fnosFolders: [],
@@ -604,10 +605,10 @@ function applyPresetData(meta) {
     cropHintRefresh();
   }
   if ($('opt-maxedge')) $('opt-maxedge').value = o.maxLongEdge || '';
-  if ($('opt-rename')) $('opt-rename').value = o.rename || '';
+  state.renameTemplate = o.rename || '';
+  renameSummaryRefresh();
   if (o.autoColor && !$('opt-autocolor').disabled) $('opt-autocolor').checked = true;
   applyFrameOpt(o.frame);
-  renameHintRefresh(); // 方案带的重命名模板同步示意
   refreshDD(); // 程序改了原生 select，同步刷新自定义下拉的显示文字
   renderLogoList(); renderGroups();
   updateAutoColorUI(); refreshPreview(); updateRun();
@@ -1550,8 +1551,9 @@ function options() {
       ? ($('opt-cropratio-port').value || null) : null,
     // 输出长边上限：空/0 = 不限（服务端 null = 保持原始尺寸）
     maxLongEdge: $('opt-maxedge') ? Math.max(0, Math.round(+$('opt-maxedge').value) || 0) || null : null,
-    // 输出重命名模板（如 '{model}_{date}_{n}'）；空 = 走 原名_wm
-    rename: ($('opt-rename') && $('opt-rename').value.trim()) || null,
+    // 输出重命名模板（如 'eos7_5207_X5_{n:3}'）；空 = 走 原名_wm。存在 state 里，
+    // 编辑走弹窗（行内空间放不下 token 面板）
+    rename: state.renameTemplate || null,
     frame: frameDef(),
   };
 }
@@ -1915,25 +1917,93 @@ function updateRun() {
     : '文字 / 画框：请选择边框样式';
 }
 
-// 重命名模板的即时示意：把模板里每个 token 换成示例值（前端本地渲染，不发请求），
-// 让用户在输入时就知道 eos7_5207_X5_001 长什么样、哪个 token 没写对
+// ---------- 输出重命名：入口按钮 + 居中弹窗（token 面板 / 即时示例 / 停用） ----------
+// 示例值与 core/rename.js 的 token 语义一一对应；前端本地渲染不发请求
 const RENAME_SAMPLES = { model: 'EOS R6', camera: 'Canon EOS R6', brand: 'Canon', lens: 'RF24-70_F2.8',
   date: '2026-11-03', time: '163055', dt: '2026-11-03_163055', n: '1', orig: 'IMG_0001' };
-function renameHintRefresh() {
-  const hint = $('rename-hint');
-  if (!hint) return;
-  const tpl = ($('opt-rename').value || '').trim();
-  if (!tpl) { hint.textContent = ''; return; }
-  // 与服务端 normalizeRenameTemplate 同规则的前端预检（路径分隔符 / ..）
-  if (tpl.length > 120 || /[\\/]|\.\./.test(tpl)) {
-    hint.innerHTML = '<span style="color:var(--bad)">模板不能含路径分隔符或 ..</span>';
-    return;
-  }
-  const shown = tpl.replace(/\{(\w+)(?::(\d+))?\}/g, (m, k, pad) => {
+const RENAME_TOKENS = [
+  ['{model}', '机身型号'], ['{camera}', '品牌+型号'], ['{brand}', '品牌'], ['{lens}', '镜头'],
+  ['{date}', '拍摄日期'], ['{time}', '拍摄时间'], ['{dt}', '日期_时间'],
+  ['{n}', '序号'], ['{n:3}', '序号补零'], ['{orig}', '原文件名'],
+];
+
+/** 与服务端 normalizeRenameTemplate 同规则的前端预检；合法返回模板，非法返回 null */
+function renameTplValidate(tpl) {
+  const s = (tpl || '').trim();
+  if (!s) return '';
+  return (s.length <= 120 && !/[\\/]|\.\./.test(s)) ? s : null;
+}
+
+/** 模板 → 示例文件名（含非法检查）；返回 {ok, text} */
+function renameSample(tpl) {
+  const s = renameTplValidate(tpl);
+  if (s === null) return { ok: false, text: '模板不能含路径分隔符或 ..，长度 ≤ 120' };
+  if (!s) return { ok: true, text: '未启用（输出 原名_wm）' };
+  const shown = s.replace(/\{(\w+)(?::(\d+))?\}/g, (m, k, pad) => {
     const v = Object.prototype.hasOwnProperty.call(RENAME_SAMPLES, k) ? RENAME_SAMPLES[k] : m;
     return k === 'n' && pad ? v.padStart(Math.min(6, +pad), '0') : v;
   });
-  hint.textContent = `→ 示例：${shown}.jpg`;
+  return { ok: true, text: `→ 示例：${shown}.jpg` };
+}
+
+/** 汇总行：入口按钮旁一句当前状态（模板长了截断，完整内容在弹窗里） */
+function renameSummaryRefresh() {
+  const el = $('rename-summary');
+  if (!el) return;
+  const tpl = state.renameTemplate || '';
+  el.textContent = !tpl ? '未启用（输出 原名_wm）' : `已启用：${tpl}`;
+  el.title = tpl;
+}
+
+function openRenameDialog() {
+  $('rename-input').value = state.renameTemplate || '';
+  renameSampleRefresh();
+  $('rename-dlg').classList.remove('hidden');
+  $('rename-input').focus();
+}
+function closeRenameDialog() { $('rename-dlg').classList.add('hidden'); }
+
+function renameSampleRefresh() {
+  const el = $('rename-sample');
+  if (!el) return;
+  const r = renameSample($('rename-input').value);
+  el.innerHTML = r.ok ? esc(r.text) : `<span style="color:var(--bad)">${esc(r.text)}</span>`;
+}
+
+function bindRenameDialog() {
+  if (! $('rename-open')) return;
+  // token 面板：点一下把 token 插进输入框光标处（不覆盖已有内容）
+  $('rename-tokens').innerHTML = RENAME_TOKENS.map(([t, label]) =>
+    `<button type="button" class="btn tiny ghost" data-token="${t}" title="${label}">${t}</button>`).join('');
+  $('rename-tokens').querySelectorAll('[data-token]').forEach((b) => b.addEventListener('click', () => {
+    const inp = $('rename-input');
+    const at = inp.selectionEnd ?? inp.value.length;
+    inp.value = inp.value.slice(0, at) + b.dataset.token + inp.value.slice(inp.selectionStart ?? at);
+    inp.focus();
+    const pos = at + b.dataset.token.length;
+    inp.setSelectionRange(pos, pos);
+    renameSampleRefresh();
+  }));
+  $('rename-input').addEventListener('input', renameSampleRefresh);
+  $('rename-open').addEventListener('click', openRenameDialog);
+  $('rename-save').addEventListener('click', () => {
+    const tpl = renameTplValidate($('rename-input').value);
+    if (tpl === null) { renameSampleRefresh(); return; }
+    state.renameTemplate = tpl;
+    renameSummaryRefresh();
+    closeRenameDialog();
+  });
+  $('rename-clear').addEventListener('click', () => {
+    state.renameTemplate = '';
+    renameSummaryRefresh();
+    closeRenameDialog();
+  });
+  $('rename-dlg').querySelector('[data-act="cancel"]').addEventListener('click', closeRenameDialog);
+  // 点遮罩空白处关闭（与全局确认框一致）；Esc 同理
+  $('rename-dlg').addEventListener('click', (e) => { if (e.target === $('rename-dlg')) closeRenameDialog(); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !$('rename-dlg').classList.contains('hidden')) closeRenameDialog();
+  });
 }
 
 // ---------- 文件夹监听 ----------
@@ -3023,7 +3093,7 @@ function init() {
   }
 
   // 输出
-  if ($('opt-rename')) $('opt-rename').addEventListener('input', renameHintRefresh);
+  bindRenameDialog();
   $('opt-overwrite').addEventListener('change', () => {
     $('outdir-wrap').style.opacity = $('opt-overwrite').checked ? .4 : 1;
     $('opt-outdir').disabled = $('opt-overwrite').checked;

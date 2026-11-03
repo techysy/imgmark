@@ -510,6 +510,14 @@ select.dd-native { position: absolute; width: 1px; height: 1px; opacity: 0; poin
 .btn.danger { background: var(--bad); border-color: var(--bad); color: #fff; }
 .btn.danger:hover { opacity: .88; color: #fff; }
 
+/* ---------- 输出重命名弹窗（与全局确认框同款遮罩，内容更宽） ---------- */
+.rename-box { width: min(460px, calc(100vw - 48px)); }
+.rename-title { font-size: 13px; font-weight: 700; margin-bottom: 12px; }
+.rename-tokens { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 2px; }
+.rename-tokens .btn { font-family: ui-monospace, Consolas, monospace; }
+/* 汇总行：模板长了单行截断，完整内容悬停可见 */
+#rename-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 420px; }
+
 /* ---------- 模型服务设置（顶栏齿轮弹层） ---------- */
 .llm-pop { position: absolute; top: 44px; right: 16px; z-index: 60; width: min(380px, calc(100vw - 32px));
   background: var(--card); border: 1px solid var(--border-subtle); border-radius: var(--radius);

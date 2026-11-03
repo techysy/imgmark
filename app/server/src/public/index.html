@@ -436,11 +436,11 @@
         <button id="outdir-pick" class="btn hidden">选择文件夹</button>
         <label class="check danger" title="直接改写原图片文件，不可恢复；勾选后强制保持原格式"><input type="checkbox" id="opt-overwrite"> 覆盖原图（危险）</label>
       </div>
-      <!-- 重命名模板：胶片相机式命名，如 eos7_5207_X5_{n:3} → eos7_5207_X5_001。
-           留空 = 默认 原名_wm；命中模板时 _wm 后缀不再追加（想要就写进模板） -->
+      <!-- 重命名：入口只占一个按钮（行内空间有限），模板编辑进弹窗 —— token 面板、
+           示例预览、保存都有了舒展的位置。当前模板显示在按钮旁的文字里 -->
       <div class="row-inline wrap" id="rename-row">
-        <span id="rename-wrap">重命名（可 用 {model} {camera} {brand} {lens} {date} {time} {dt} {n} 或 {n:3} 补零 {orig}）<input type="text" id="opt-rename" class="path-input short" placeholder="留空 = 原名_wm" maxlength="120"></span>
-        <span id="rename-hint" class="notes" style="margin-top:0"></span>
+        <button id="rename-open" class="btn" aria-haspopup="dialog">重命名设置…</button>
+        <span id="rename-summary" class="notes" style="margin-top:0">未启用（输出 原名_wm）</span>
       </div>
       <div class="row-inline wrap">
         <label class="check"><input type="checkbox" id="opt-recursive"> 包含子目录</label>
@@ -624,6 +624,27 @@
     <div class="app-dlg-btns">
       <button type="button" class="btn" data-act="cancel">取消</button>
       <button type="button" class="btn primary" data-act="ok">确定</button>
+    </div>
+  </div>
+</div>
+
+<!-- 输出重命名设置：居中弹窗（与全局确认框同款遮罩）。token 点一下插进输入框光标处，
+     示例行即时预览最终文件名；清空保存 = 关闭重命名（回到 原名_wm） -->
+<div class="app-dlg hidden" id="rename-dlg">
+  <div class="app-dlg-box rename-box" role="dialog" aria-modal="true" aria-label="输出重命名设置">
+    <div class="rename-title">输出重命名</div>
+    <div class="field">
+      <label>文件名模板（留空 = 原名_wm；命中模板后 _wm 不再追加）</label>
+      <input type="text" id="rename-input" placeholder="如 eos7_5207_X5_{n:3}" maxlength="120" style="width:100%">
+      <div id="rename-sample" class="notes"></div>
+    </div>
+    <div class="rename-tokens" id="rename-tokens"></div>
+    <div class="notes">数码建议 {model}_{date}_{n:3}；胶片方案直接写字面量+{n:3}。
+模板存在方案里，恢复方案时一并生效。</div>
+    <div class="app-dlg-btns">
+      <button type="button" class="btn ghost" id="rename-clear">停用</button>
+      <button type="button" class="btn" data-act="cancel">取消</button>
+      <button type="button" class="btn primary" id="rename-save">保存</button>
     </div>
   </div>
 </div>
