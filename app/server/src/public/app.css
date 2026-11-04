@@ -516,8 +516,8 @@ select.dd-native { position: absolute; width: 1px; height: 1px; opacity: 0; poin
 .btn.danger { background: var(--bad); border-color: var(--bad); color: #fff; }
 .btn.danger:hover { opacity: .88; color: #fff; }
 
-/* ---------- 输出重命名弹窗（与全局确认框同款遮罩，内容更宽） ---------- */
-.rename-box { width: min(480px, calc(100vw - 48px)); }
+/* ---------- 弹窗通用与特化尺寸 ---------- */
+.rename-box, .crop-box, .size-box, .preset-box { width: min(480px, calc(100vw - 48px)); }
 .rename-title { font-size: 13px; font-weight: 700; margin-bottom: 12px; }
 .rename-sec { font-size: 12px; font-weight: 700; color: var(--muted); margin: 12px 0 6px; }
 .rename-sec small { font-weight: normal; color: var(--text-3); margin-left: 6px; }
@@ -532,6 +532,16 @@ select.dd-native { position: absolute; width: 1px; height: 1px; opacity: 0; poin
 .rp-use:hover { background: var(--hover); color: var(--pri-dk); }
 .rp-del { border: 0; border-left: 1px solid var(--border-subtle); background: transparent; padding: 4px 7px; font-size: 12px; cursor: pointer; color: var(--muted); }
 .rp-del:hover { background: var(--bad); color: #fff; }
+/* 方案选择列表 */
+.preset-dlg-list { display: flex; flex-direction: column; gap: 6px; max-height: 240px; overflow-y: auto; margin: 6px 0; }
+.preset-dlg-item { border: 1px solid var(--border-subtle); background: var(--surface); border-radius: 8px; padding: 8px 12px; text-align: left; cursor: pointer; transition: border-color .15s, background .15s; }
+.preset-dlg-item:hover { border-color: var(--pri); background: var(--bg-hover); }
+.preset-dlg-item.on { border-color: var(--pri); background: color-mix(in srgb, var(--pri) 12%, transparent); }
+.preset-dlg-item-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 2px; }
+.preset-dlg-item-name { font-size: 13px; font-weight: 600; color: var(--fg); }
+.preset-dlg-item.on .preset-dlg-item-name { color: var(--pri); }
+.preset-dlg-item-time { font-size: 11px; color: var(--fg-subtle); }
+.preset-dlg-item-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 /* 汇总行：模板长了单行截断，完整内容悬停可见 */
 #rename-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 420px; }
 

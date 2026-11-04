@@ -2715,7 +2715,7 @@ function updateCullCounts() {
   updateCullExportSummary();
 }
 
-// 刷新选图页导出栏关联的输出规则摘要
+// 刷新选图页导出栏关联的输出规则摘要（方案/重命名/裁剪/尺寸）
 function updateCullExportSummary() {
   const syncGroup = $('cull-export-sync');
   if (!syncGroup) return;
@@ -2727,13 +2727,33 @@ function updateCullExportSummary() {
   }
   syncGroup.classList.remove('hidden');
 
+  // 0. 水印方案规则
+  const presetEl = $('cull-val-preset');
+  if (presetEl) {
+    let presetText = '默认配置';
+    if ($('opt-exportonly') && $('opt-exportonly').checked) {
+      presetText = '仅导出(无水印)';
+    } else if (selectedPresetId) {
+      const p = presets.find((x) => x.id === selectedPresetId);
+      if (p) presetText = p.name;
+    } else if (state.layers.text) {
+      const f = frameDef();
+      presetText = f ? (f.style ? `边框(${f.style})` : '相机文字') : '相机文字';
+    } else if (state.layers.logo) {
+      presetText = state.watermarkId ? 'Logo水印' : '未配水印';
+    }
+    presetEl.textContent = presetText.length > 12 ? truncMid(presetText, 12) : presetText;
+    const pill = $('cull-sync-preset');
+    if (pill) pill.title = `当前水印方案：${presetText}（点击弹窗切换方案或设为仅导出）`;
+  }
+
   // 1. 重命名规则
   const tpl = state.renameTemplate || '';
   const renameEl = $('cull-val-rename');
   if (renameEl) {
     renameEl.textContent = tpl ? (tpl.length > 14 ? truncMid(tpl, 14) : tpl) : '原名_wm';
     const pill = $('cull-sync-rename');
-    if (pill) pill.title = tpl ? `当前重命名模板：${tpl}（点击修改）` : '未启用重命名，保持 原名_wm（点击设置）';
+    if (pill) pill.title = tpl ? `当前重命名模板：${tpl}（点击弹窗修改）` : '未启用重命名，保持 原名_wm（点击弹窗设置）';
   }
 
   // 2. 裁剪规则
@@ -2753,7 +2773,7 @@ function updateCullExportSummary() {
   if (cropEl) {
     cropEl.textContent = cropText;
     const pill = $('cull-sync-crop');
-    if (pill) pill.title = `当前输出裁剪：${cropText}（点击去输出设置调整）`;
+    if (pill) pill.title = `当前输出裁剪：${cropText}（点击弹窗调整）`;
   }
 
   // 3. 尺寸/长边上限规则
@@ -2763,7 +2783,7 @@ function updateCullExportSummary() {
   if (sizeEl) {
     sizeEl.textContent = sizeText;
     const pill = $('cull-sync-size');
-    if (pill) pill.title = `当前长边上限：${sizeText}（点击去输出设置调整）`;
+    if (pill) pill.title = `当前长边上限：${sizeText}（点击弹窗调整）`;
   }
 }
 
@@ -2915,6 +2935,205 @@ function exportCullFiltered() {
   if (runRow) runRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
+// ---------- 选图页输出裁剪弹窗 ----------
+function openCropDialog() {
+  const dlg = $('crop-dlg');
+  if (!dlg) return;
+  const ratio = $('opt-cropratio') ? $('opt-cropratio').value : '';
+  const anchor = $('opt-cropanchor') ? $('opt-cropanchor').value : 'smart';
+  const split = $('opt-cropsplit') && $('opt-cropsplit').checked;
+  const port = $('opt-cropratio-port') ? $('opt-cropratio-port').value : 'port@4:5';
+
+  if ($('crop-dlg-ratio')) $('crop-dlg-ratio').value = ratio;
+  if ($('crop-dlg-anchor')) $('crop-dlg-anchor').value = anchor;
+  if ($('crop-dlg-split')) $('crop-dlg-split').checked = split;
+  if ($('crop-dlg-port')) $('crop-dlg-port').value = port;
+  if ($('crop-dlg-port-wrap')) $('crop-dlg-port-wrap').classList.toggle('hidden', !split);
+
+  dlg.classList.remove('hidden');
+}
+function closeCropDialog() {
+  if ($('crop-dlg')) $('crop-dlg').classList.add('hidden');
+}
+function bindCropDialog() {
+  if (!$('crop-dlg')) return;
+  $('crop-dlg-split').addEventListener('change', () => {
+    $('crop-dlg-port-wrap').classList.toggle('hidden', !$('crop-dlg-split').checked);
+  });
+  $('crop-dlg-cancel').addEventListener('click', closeCropDialog);
+  $('crop-dlg-reset').addEventListener('click', () => {
+    $('crop-dlg-ratio').value = '';
+    $('crop-dlg-split').checked = false;
+    $('crop-dlg-port-wrap').classList.add('hidden');
+  });
+  $('crop-dlg-save').addEventListener('click', () => {
+    const ratio = $('crop-dlg-ratio').value;
+    const anchor = $('crop-dlg-anchor').value;
+    const split = $('crop-dlg-split').checked;
+    const port = $('crop-dlg-port').value;
+
+    if ($('opt-cropratio')) {
+      $('opt-cropratio').value = ratio;
+      $('opt-cropratio').dispatchEvent(new Event('change'));
+    }
+    if ($('opt-cropanchor')) {
+      $('opt-cropanchor').value = anchor;
+      $('opt-cropanchor').dispatchEvent(new Event('change'));
+    }
+    if ($('opt-cropsplit')) {
+      $('opt-cropsplit').checked = split;
+      $('opt-cropsplit').dispatchEvent(new Event('change'));
+    }
+    if ($('opt-cropratio-port')) {
+      $('opt-cropratio-port').value = port;
+      $('opt-cropratio-port').dispatchEvent(new Event('change'));
+    }
+
+    updateCropSplitUI();
+    updateRun();
+    refreshPreview();
+    cropHintRefresh();
+    updateCullExportSummary();
+    closeCropDialog();
+  });
+  $('crop-dlg').addEventListener('click', (e) => {
+    if (e.target === $('crop-dlg')) closeCropDialog();
+  });
+}
+
+// ---------- 选图页输出尺寸与画质弹窗 ----------
+function openSizeDialog() {
+  const dlg = $('size-dlg');
+  if (!dlg) return;
+  const maxEdge = $('opt-maxedge') ? $('opt-maxedge').value : '';
+  const format = $('opt-format') ? $('opt-format').value : 'auto';
+  const quality = $('opt-quality') ? $('opt-quality').value : '90';
+
+  if ($('size-dlg-maxedge')) $('size-dlg-maxedge').value = maxEdge;
+  if ($('size-dlg-format')) $('size-dlg-format').value = format;
+  if ($('size-dlg-quality')) {
+    $('size-dlg-quality').value = quality;
+    if ($('size-dlg-q-val')) $('size-dlg-q-val').textContent = quality;
+  }
+  dlg.classList.remove('hidden');
+}
+function closeSizeDialog() {
+  if ($('size-dlg')) $('size-dlg').classList.add('hidden');
+}
+function bindSizeDialog() {
+  if (!$('size-dlg')) return;
+  $('size-dlg-quality').addEventListener('input', () => {
+    $('size-dlg-q-val').textContent = $('size-dlg-quality').value;
+  });
+  document.querySelectorAll('#size-dlg-chips button').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const s = btn.dataset.size;
+      $('size-dlg-maxedge').value = s === '0' ? '' : s;
+    });
+  });
+  $('size-dlg-cancel').addEventListener('click', closeSizeDialog);
+  $('size-dlg-reset').addEventListener('click', () => {
+    $('size-dlg-maxedge').value = '';
+  });
+  $('size-dlg-save').addEventListener('click', () => {
+    const edge = $('size-dlg-maxedge').value.trim();
+    const format = $('size-dlg-format').value;
+    const q = $('size-dlg-quality').value;
+
+    if ($('opt-maxedge')) {
+      $('opt-maxedge').value = edge;
+      $('opt-maxedge').dispatchEvent(new Event('input'));
+    }
+    if ($('opt-format')) {
+      $('opt-format').value = format;
+      $('opt-format').dispatchEvent(new Event('change'));
+    }
+    if ($('opt-quality')) {
+      $('opt-quality').value = q;
+      $('opt-quality').dispatchEvent(new Event('input'));
+      if ($('q-v')) $('q-v').textContent = q;
+    }
+
+    updateRun();
+    refreshPreview();
+    updateCullExportSummary();
+    closeSizeDialog();
+  });
+  $('size-dlg').addEventListener('click', (e) => {
+    if (e.target === $('size-dlg')) closeSizeDialog();
+  });
+}
+
+// ---------- 选图页水印方案弹窗 ----------
+let presetDlgChosenId = null;
+function openPresetDialog() {
+  const dlg = $('preset-dlg');
+  if (!dlg) return;
+  presetDlgChosenId = selectedPresetId;
+  const isExportOnly = $('opt-exportonly') && $('opt-exportonly').checked;
+  if ($('preset-dlg-exportonly')) $('preset-dlg-exportonly').checked = isExportOnly;
+  renderPresetDlgList();
+  dlg.classList.remove('hidden');
+}
+function closePresetDialog() {
+  if ($('preset-dlg')) $('preset-dlg').classList.add('hidden');
+}
+function renderPresetDlgList() {
+  const box = $('preset-dlg-list');
+  if (!box) return;
+  if (!presets.length) {
+    box.innerHTML = '<div class="muted" style="padding:12px 0;font-size:12px">暂未保存水印方案，可在「水印样式」页配置并保存方案后在此选用</div>';
+    return;
+  }
+  const isExportOnly = $('preset-dlg-exportonly') && $('preset-dlg-exportonly').checked;
+  box.innerHTML = presets.map((p) => {
+    const active = !isExportOnly && p.id === presetDlgChosenId;
+    return `
+      <div class="preset-dlg-item${active ? ' on' : ''}" data-id="${esc(p.id)}">
+        <div class="preset-dlg-item-head">
+          <span class="preset-dlg-item-name">${esc(p.name)}</span>
+          <span class="preset-dlg-item-time">${new Date(p.time).toLocaleDateString()}</span>
+        </div>
+        <div class="preset-dlg-item-tags">${presetTagsHtml(p)}</div>
+      </div>
+    `;
+  }).join('');
+  box.querySelectorAll('.preset-dlg-item').forEach((item) => {
+    item.addEventListener('click', () => {
+      presetDlgChosenId = item.dataset.id;
+      if ($('preset-dlg-exportonly')) $('preset-dlg-exportonly').checked = false;
+      renderPresetDlgList();
+    });
+  });
+}
+function bindPresetDialog() {
+  if (!$('preset-dlg')) return;
+  $('preset-dlg-exportonly').addEventListener('change', () => {
+    renderPresetDlgList();
+  });
+  $('preset-dlg-to-style').addEventListener('click', () => {
+    closePresetDialog();
+    goView('style');
+  });
+  $('preset-dlg-cancel').addEventListener('click', closePresetDialog);
+  $('preset-dlg-save').addEventListener('click', () => {
+    const exportOnly = $('preset-dlg-exportonly') && $('preset-dlg-exportonly').checked;
+    if ($('opt-exportonly')) $('opt-exportonly').checked = exportOnly;
+    if (exportOnly) {
+      selectedPresetId = '';
+    } else if (presetDlgChosenId) {
+      applyPreset(presetDlgChosenId);
+      selectedPresetId = presetDlgChosenId;
+    }
+    updateRun();
+    updateCullExportSummary();
+    closePresetDialog();
+  });
+  $('preset-dlg').addEventListener('click', (e) => {
+    if (e.target === $('preset-dlg')) closePresetDialog();
+  });
+}
+
 function bindCullGrid() {
   $('cull-grid-load').addEventListener('click', loadCullGrid);
 
@@ -2978,29 +3197,21 @@ function bindCullGrid() {
     renderCullGrid();
   });
 
-  // 关联规则快捷跳转/配置
+  // 关联规则快捷弹窗配置（全部弹窗原地修改，不跳出当前选图页）
+  if ($('cull-sync-preset')) {
+    $('cull-sync-preset').addEventListener('click', openPresetDialog);
+  }
   if ($('cull-sync-rename')) {
     $('cull-sync-rename').addEventListener('click', openRenameDialog);
   }
   if ($('cull-sync-crop')) {
-    $('cull-sync-crop').addEventListener('click', () => {
-      goView('batch');
-      const el = document.getElementById('cropratio-wrap') || document.getElementById('opt-cropratio');
-      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    });
+    $('cull-sync-crop').addEventListener('click', openCropDialog);
   }
   if ($('cull-sync-size')) {
-    $('cull-sync-size').addEventListener('click', () => {
-      goView('batch');
-      const el = document.getElementById('opt-maxedge');
-      if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        el.focus();
-      }
-    });
+    $('cull-sync-size').addEventListener('click', openSizeDialog);
   }
 
-  // 一键去批量导出按钮（线性 SVG 图标，无 emoji）
+  // 核心闭环按钮（线性 SVG 图标，无 emoji）
   if ($('cull-export-ic')) {
     $('cull-export-ic').innerHTML = I.export;
   }
@@ -3011,6 +3222,12 @@ function bindCullGrid() {
   // 键盘快捷键系统：全屏与网格共用
   document.addEventListener('keydown', (e) => {
     if (!$('view-cull').classList.contains('active')) return;
+    if (e.key === 'Escape') {
+      if (!$('preset-dlg')?.classList.contains('hidden')) { closePresetDialog(); return; }
+      if (!$('crop-dlg')?.classList.contains('hidden')) { closeCropDialog(); return; }
+      if (!$('size-dlg')?.classList.contains('hidden')) { closeSizeDialog(); return; }
+      if (!$('rename-dlg')?.classList.contains('hidden')) { closeRenameDialog(); return; }
+    }
     const tag = document.activeElement && document.activeElement.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
     if (!cullGrid.items.length) return;
@@ -3519,8 +3736,11 @@ function init() {
     $('up-files').addEventListener('change', (e) => { state.uploadCount = e.target.files.length; $('up-count').textContent = state.uploadCount; updateRun(); });
   }
 
-  // 输出
+  // 输出与规则弹窗
   bindRenameDialog();
+  bindCropDialog();
+  bindSizeDialog();
+  bindPresetDialog();
   // 只处理打星图片联动
   $('opt-minrating').addEventListener('change', syncMinRatingControls);
   if ($('opt-minrating-val')) $('opt-minrating-val').addEventListener('change', syncMinRatingControls);

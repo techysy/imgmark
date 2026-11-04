@@ -10,7 +10,7 @@
     localStorage.getItem('imgmark_theme') ||
     (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
 </script>
-<link rel="stylesheet" href="app.css?v=1.0.0">
+<link rel="stylesheet" href="app.css?v=1.0.0.7">
 </head>
 <body>
 <header>
@@ -633,23 +633,26 @@
           <span id="cull-grid-status" class="notes" style="margin:0"></span>
         </div>
         <div class="cull-toolbar-right">
-          <!-- 关联设置摘要：清晰展示重命名、裁剪与尺寸的联动状态 -->
+          <!-- 关联设置摘要：清晰展示方案、重命名、裁剪与尺寸的联动状态 -->
           <div id="cull-export-sync" class="cull-sync-group hidden">
             <span class="cull-sync-title">已关联规则：</span>
+            <button type="button" class="cull-sync-pill" id="cull-sync-preset" title="点击切换水印方案或设为仅导出">
+              <span class="k">方案</span> <span class="v" id="cull-val-preset">默认方案</span>
+            </button>
             <button type="button" class="cull-sync-pill" id="cull-sync-rename" title="点击修改重命名模板">
               <span class="k">重命名</span> <span class="v" id="cull-val-rename">原名_wm</span>
             </button>
-            <button type="button" class="cull-sync-pill" id="cull-sync-crop" title="点击调整裁剪设置">
+            <button type="button" class="cull-sync-pill" id="cull-sync-crop" title="点击弹窗设置裁剪比例">
               <span class="k">裁剪</span> <span class="v" id="cull-val-crop">不裁剪</span>
             </button>
-            <button type="button" class="cull-sync-pill" id="cull-sync-size" title="点击调整尺寸设置">
+            <button type="button" class="cull-sync-pill" id="cull-sync-size" title="点击弹窗设置长边上限与画质">
               <span class="k">尺寸</span> <span class="v" id="cull-val-size">原尺寸</span>
             </button>
           </div>
-          <!-- 核心闭环：一键去批量处理筛选结果（无 emoji，线性 SVG 图标） -->
-          <button type="button" id="cull-to-batch" class="btn primary hidden" title="带入上述全部设置，前往批量处理">
+          <!-- 核心闭环：前往批量处理开跑（不再误导为直接导出） -->
+          <button type="button" id="cull-to-batch" class="btn primary hidden" title="带入上述全部设置与选中的图片，前往批量处理页开跑">
             <span class="btn-ic" id="cull-export-ic"></span>
-            <span>批量导出已选 (<span id="cull-export-count">0</span> 张) →</span>
+            <span>前往批量处理 (已选 <span id="cull-export-count">0</span> 张) →</span>
           </button>
         </div>
       </div>
@@ -729,6 +732,126 @@
     </div>
   </div>
 </div>
-<script type="module" src="app.js?v=1.0.0.5"></script>
+
+<!-- 输出裁剪设置弹窗：在选图页即可直接配置与修改裁剪，无需切换页面 -->
+<div class="app-dlg hidden" id="crop-dlg">
+  <div class="app-dlg-box crop-box" role="dialog" aria-modal="true" aria-label="输出裁剪设置">
+    <div class="rename-title">输出裁剪设置</div>
+    <div class="field">
+      <label>通用 / 横图裁剪比例</label>
+      <select id="crop-dlg-ratio" class="num" style="width:100%">
+        <option value="" selected>保持一致（不裁剪）</option>
+        <optgroup label="横图">
+          <option value="land@5:4">5:4 轻微裁宽</option>
+          <option value="land@4:3">4:3 裁宽</option>
+          <option value="land@3:2">3:2 裁宽</option>
+          <option value="land@16:9">16:9 裁宽</option>
+          <option value="land@21:9">21:9 裁宽（影院）</option>
+          <option value="land@4:5">4:5 改竖版</option>
+          <option value="land@1:1">1:1 正方形</option>
+        </optgroup>
+        <optgroup label="竖图">
+          <option value="port@4:5">4:5 轻微裁高（小红书/朋友圈）</option>
+          <option value="port@3:4">3:4 裁高</option>
+          <option value="port@2:3">2:3 裁高</option>
+          <option value="port@9:16">9:16 裁高（Stories）</option>
+          <option value="port@16:9">16:9 改横版</option>
+          <option value="port@1:1">1:1 正方形</option>
+        </optgroup>
+      </select>
+    </div>
+    <div class="field" style="margin-top:10px">
+      <label>裁剪取景方式</label>
+      <select id="crop-dlg-anchor" class="num" style="width:100%">
+        <option value="smart" selected>智能裁剪（保留细节多的一侧）</option>
+        <option value="center">居中取景（合照等主体分散场景）</option>
+      </select>
+    </div>
+    <div class="field" style="margin-top:10px">
+      <label class="check"><input type="checkbox" id="crop-dlg-split"> 横竖分开设置</label>
+    </div>
+    <div class="field hidden" id="crop-dlg-port-wrap" style="margin-top:6px">
+      <label>竖图专用裁剪比例</label>
+      <select id="crop-dlg-port" class="num" style="width:100%">
+        <option value="">保持一致（不裁剪）</option>
+        <option value="port@4:5" selected>4:5 轻微裁高（小红书竖版）</option>
+        <option value="port@3:4">3:4 裁高</option>
+        <option value="port@2:3">2:3 裁高</option>
+        <option value="port@9:16">9:16 裁高（Stories）</option>
+        <option value="port@5:4">5:4 改横版</option>
+        <option value="port@1:1">1:1 正方形</option>
+      </select>
+    </div>
+    <div class="notes" style="margin-top:10px">裁剪在加水印前生效，最终画面与文字、边框和 Logo 均贴合裁剪后的边缘。</div>
+    <div class="app-dlg-btns">
+      <button type="button" class="btn ghost" id="crop-dlg-reset">重置为不裁剪</button>
+      <button type="button" class="btn" id="crop-dlg-cancel">取消</button>
+      <button type="button" class="btn primary" id="crop-dlg-save">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 输出尺寸与画质设置弹窗：长边上限、输出格式与画质 -->
+<div class="app-dlg hidden" id="size-dlg">
+  <div class="app-dlg-box size-box" role="dialog" aria-modal="true" aria-label="输出尺寸与画质设置">
+    <div class="rename-title">输出尺寸与格式设置</div>
+    <div class="field">
+      <label>长边上限（像素，留空或 0 为原图尺寸不缩小）</label>
+      <input type="number" id="size-dlg-maxedge" placeholder="如 2048、4000，留空为原尺寸" min="0" max="30000" step="100" style="width:100%">
+    </div>
+    <div class="rename-sec">快捷预设长边</div>
+    <div class="row-inline wrap" style="gap:6px" id="size-dlg-chips">
+      <button type="button" class="btn tiny ghost" data-size="0">原尺寸（不限）</button>
+      <button type="button" class="btn tiny ghost" data-size="1080">1080px (社交)</button>
+      <button type="button" class="btn tiny ghost" data-size="2048">2048px (高清)</button>
+      <button type="button" class="btn tiny ghost" data-size="3840">3840px (4K)</button>
+      <button type="button" class="btn tiny ghost" data-size="5000">5000px (高分)</button>
+    </div>
+    <div class="field" style="margin-top:14px">
+      <label>输出格式与画质</label>
+      <div class="row-inline wrap" style="gap:10px">
+        <select id="size-dlg-format" class="num" style="min-width:140px">
+          <option value="auto">保持原格式</option>
+          <option value="jpeg">转换为 JPEG</option>
+          <option value="png">转换为 PNG</option>
+          <option value="webp">转换为 WebP</option>
+        </select>
+        <span style="display:inline-flex;align-items:center;gap:6px">
+          <label style="font-size:12px;margin:0">质量</label>
+          <input type="range" id="size-dlg-quality" min="50" max="100" value="90" style="width:80px">
+          <span id="size-dlg-q-val" style="font-size:12px;width:24px">90</span>
+        </span>
+      </div>
+    </div>
+    <div class="notes" style="margin-top:10px">长边超过上限的图片等比缩小（只缩不放，不破坏原片细节），保留全部 EXIF 相机参数与 ICC 色彩配置。</div>
+    <div class="app-dlg-btns">
+      <button type="button" class="btn ghost" id="size-dlg-reset">重置为原尺寸</button>
+      <button type="button" class="btn" id="size-dlg-cancel">取消</button>
+      <button type="button" class="btn primary" id="size-dlg-save">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 水印方案设置弹窗：直接切换 Logo 方案或设为仅导出 -->
+<div class="app-dlg hidden" id="preset-dlg">
+  <div class="app-dlg-box preset-box" role="dialog" aria-modal="true" aria-label="水印方案设置">
+    <div class="rename-title">水印方案与输出模式</div>
+    <div class="field" style="margin-bottom:12px;padding:8px 12px;background:var(--tertiary);border-radius:6px;border:1px solid var(--border-subtle)">
+      <label class="check" style="font-weight:600;font-size:13px;display:flex;align-items:center;gap:6px">
+        <input type="checkbox" id="preset-dlg-exportonly"> 仅导出（不叠任何水印，只做裁剪/缩放/重命名）
+      </label>
+      <div class="notes" style="margin-top:4px">选中时将原样导出照片，只执行裁剪比例、长边尺寸与重命名规则，不添加任何 Logo 或相机参数边框。</div>
+    </div>
+    <div class="rename-sec">选择已存水印方案 <small>点选即可切换水印配置</small></div>
+    <div id="preset-dlg-list" class="preset-dlg-list"></div>
+    <div class="notes" style="margin-top:10px">如需新建方案或细致微调 Logo 水印布局，可随时前往「水印样式」页设计。</div>
+    <div class="app-dlg-btns">
+      <button type="button" class="btn ghost" id="preset-dlg-to-style">前往水印样式页 ↗</button>
+      <button type="button" class="btn" id="preset-dlg-cancel">取消</button>
+      <button type="button" class="btn primary" id="preset-dlg-save">确定套用</button>
+    </div>
+  </div>
+</div>
+<script type="module" src="app.js?v=1.0.0.8"></script>
 </body>
 </html>
