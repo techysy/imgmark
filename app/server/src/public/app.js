@@ -68,7 +68,10 @@ function goView(v) {
   document.querySelectorAll('#nav button').forEach((b) => b.classList.toggle('active', b.dataset.view === v));
   VIEWS.forEach((k) => $(`view-${k}`).classList.toggle('active', k === v));
   localStorage.setItem('imgmark_view', v);
-  if (v === 'cull') checkCullDirHelper();
+  if (v === 'cull') {
+    checkCullDirHelper();
+    updateCullExportSummary();
+  }
 }
 
 // ---------- 图标（Lucide 风格线性图标，与 CreditDaddy 同款，currentColor） ----------
@@ -87,6 +90,8 @@ const I = {
     gear: svg('<path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>'),
     // 饱满五角星（打星选图）
     star: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>',
+    // 导出文件（文件+外发箭头，纯线性 SVG）
+    export: svg('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="m15 18 3-3-3-3"/><path d="M9 15h9"/>'),
 };
 
 // 空状态占位图（与 index.html 中的初始 src 保持一致）
@@ -1999,10 +2004,12 @@ function renameSample(tpl) {
 /** 汇总行：入口按钮旁一句当前状态（模板长了截断，完整内容在弹窗里） */
 function renameSummaryRefresh() {
   const el = $('rename-summary');
-  if (!el) return;
-  const tpl = state.renameTemplate || '';
-  el.textContent = !tpl ? '未启用（输出 原名_wm）' : `已启用：${tpl}`;
-  el.title = tpl;
+  if (el) {
+    const tpl = state.renameTemplate || '';
+    el.textContent = !tpl ? '未启用（输出 原名_wm）' : `已启用：${tpl}`;
+    el.title = tpl;
+  }
+  updateCullExportSummary();
 }
 
 function openRenameDialog() {
@@ -2704,6 +2711,60 @@ function updateCullCounts() {
 
   // 同步刷新批量处理页的匹配数量提示
   syncMinRatingControls();
+  // 同步刷新已关联的输出规则（重命名/裁剪/尺寸）
+  updateCullExportSummary();
+}
+
+// 刷新选图页导出栏关联的输出规则摘要
+function updateCullExportSummary() {
+  const syncGroup = $('cull-export-sync');
+  if (!syncGroup) return;
+
+  const total = cullGrid.items.length;
+  if (!total) {
+    syncGroup.classList.add('hidden');
+    return;
+  }
+  syncGroup.classList.remove('hidden');
+
+  // 1. 重命名规则
+  const tpl = state.renameTemplate || '';
+  const renameEl = $('cull-val-rename');
+  if (renameEl) {
+    renameEl.textContent = tpl ? (tpl.length > 14 ? truncMid(tpl, 14) : tpl) : '原名_wm';
+    const pill = $('cull-sync-rename');
+    if (pill) pill.title = tpl ? `当前重命名模板：${tpl}（点击修改）` : '未启用重命名，保持 原名_wm（点击设置）';
+  }
+
+  // 2. 裁剪规则
+  const cropEl = $('cull-val-crop');
+  const cropRatio = $('opt-cropratio') ? $('opt-cropratio').value : '';
+  const splitOn = $('opt-cropsplit') && $('opt-cropsplit').checked;
+  const cropPort = splitOn && $('opt-cropratio-port') ? $('opt-cropratio-port').value : '';
+  let cropText = '不裁剪';
+  if (cropRatio) {
+    const m = cropRatio.match(/(\d+:\d+)/);
+    cropText = m ? m[1] : cropRatio;
+    if (splitOn && cropPort) {
+      const mp = cropPort.match(/(\d+:\d+)/);
+      cropText += ` / 竖${mp ? mp[1] : cropPort}`;
+    }
+  }
+  if (cropEl) {
+    cropEl.textContent = cropText;
+    const pill = $('cull-sync-crop');
+    if (pill) pill.title = `当前输出裁剪：${cropText}（点击去输出设置调整）`;
+  }
+
+  // 3. 尺寸/长边上限规则
+  const sizeEl = $('cull-val-size');
+  const maxEdge = $('opt-maxedge') ? $('opt-maxedge').value.trim() : '';
+  const sizeText = (maxEdge && +maxEdge > 0) ? `≤${maxEdge}px` : '原尺寸';
+  if (sizeEl) {
+    sizeEl.textContent = sizeText;
+    const pill = $('cull-sync-size');
+    if (pill) pill.title = `当前长边上限：${sizeText}（点击去输出设置调整）`;
+  }
 }
 
 async function loadCullGrid() {
@@ -2917,7 +2978,32 @@ function bindCullGrid() {
     renderCullGrid();
   });
 
-  // 一键去批量导出按钮
+  // 关联规则快捷跳转/配置
+  if ($('cull-sync-rename')) {
+    $('cull-sync-rename').addEventListener('click', openRenameDialog);
+  }
+  if ($('cull-sync-crop')) {
+    $('cull-sync-crop').addEventListener('click', () => {
+      goView('batch');
+      const el = document.getElementById('cropratio-wrap') || document.getElementById('opt-cropratio');
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  }
+  if ($('cull-sync-size')) {
+    $('cull-sync-size').addEventListener('click', () => {
+      goView('batch');
+      const el = document.getElementById('opt-maxedge');
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.focus();
+      }
+    });
+  }
+
+  // 一键去批量导出按钮（线性 SVG 图标，无 emoji）
+  if ($('cull-export-ic')) {
+    $('cull-export-ic').innerHTML = I.export;
+  }
   if ($('cull-to-batch')) {
     $('cull-to-batch').addEventListener('click', exportCullFiltered);
   }
@@ -3249,8 +3335,8 @@ function init() {
   bindPreviewOn('#opt-sizebase', 'change');
   // 仅导出：开关本身及它依赖的输出动作（裁剪/长边/格式）变化都要重判「开始处理」
   ['opt-exportonly', 'opt-cropratio', 'opt-cropratio-port', 'opt-format'].forEach((id) =>
-    $(id).addEventListener('change', updateRun));
-  $('opt-maxedge').addEventListener('input', debounce(updateRun, 300));
+    $(id).addEventListener('change', () => { updateRun(); updateCullExportSummary(); }));
+  $('opt-maxedge').addEventListener('input', debounce(() => { updateRun(); updateCullExportSummary(); }, 300));
   bindPreviewOn('#opt-cropratio', 'change');
   bindPreviewOn('#opt-cropratio-port', 'change');
   bindPreviewOn('#opt-cropanchor', 'change');
@@ -3261,6 +3347,7 @@ function init() {
     updateCropSplitUI();
     refreshPreview();
     updateRun();
+    updateCullExportSummary();
   });
   // 质量只对 jpeg/webp 输出生效：非这类格式时整块压暗；进页面时也先按当前格式算一遍
   const applyQualityDim = () => { $('quality-wrap').style.opacity = ['jpeg', 'webp'].includes($('opt-format').value) ? 1 : .4; };

@@ -633,9 +633,23 @@
           <span id="cull-grid-status" class="notes" style="margin:0"></span>
         </div>
         <div class="cull-toolbar-right">
-          <!-- 核心闭环：一键去批量处理筛选结果 -->
-          <button type="button" id="cull-to-batch" class="btn primary hidden" title="将当前筛选出的图片带回批量处理页并自动勾选对应星级">
-            🚀 批量导出已选 (<span id="cull-export-count">0</span> 张) →
+          <!-- 关联设置摘要：清晰展示重命名、裁剪与尺寸的联动状态 -->
+          <div id="cull-export-sync" class="cull-sync-group hidden">
+            <span class="cull-sync-title">已关联规则：</span>
+            <button type="button" class="cull-sync-pill" id="cull-sync-rename" title="点击修改重命名模板">
+              <span class="k">重命名</span> <span class="v" id="cull-val-rename">原名_wm</span>
+            </button>
+            <button type="button" class="cull-sync-pill" id="cull-sync-crop" title="点击调整裁剪设置">
+              <span class="k">裁剪</span> <span class="v" id="cull-val-crop">不裁剪</span>
+            </button>
+            <button type="button" class="cull-sync-pill" id="cull-sync-size" title="点击调整尺寸设置">
+              <span class="k">尺寸</span> <span class="v" id="cull-val-size">原尺寸</span>
+            </button>
+          </div>
+          <!-- 核心闭环：一键去批量处理筛选结果（无 emoji，线性 SVG 图标） -->
+          <button type="button" id="cull-to-batch" class="btn primary hidden" title="带入上述全部设置，前往批量处理">
+            <span class="btn-ic" id="cull-export-ic"></span>
+            <span>批量导出已选 (<span id="cull-export-count">0</span> 张) →</span>
           </button>
         </div>
       </div>
