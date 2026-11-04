@@ -453,11 +453,20 @@
       <div class="row-inline wrap">
         <label class="check"><input type="checkbox" id="opt-recursive"> 包含子目录</label>
         <label class="check" title="不叠任何水印，只应用裁剪、长边上限、格式与重命名"><input type="checkbox" id="opt-exportonly"> 仅导出（不叠水印）</label>
-        <!-- 选图打分联动：只处理达到星级的图（星级取选图页过滤档；JPG 星级内嵌在文件头，
-             服务端毫秒级读取）。没打星的一律跳过 —— 打分闭环的最后一块 -->
-        <label class="check" id="opt-minrating-wrap" title="只处理选图打分里达到星级的图（星级档取选图页的过滤设置）；没打星的图跳过">
-          <input type="checkbox" id="opt-minrating"> 只处理选星图片</label>
-        <span id="opt-minrating-note" class="notes hidden" style="margin-top:0"></span>
+        <!-- 选图打分联动：只处理达到星级的图（JPG 星级内嵌在文件头，服务端毫秒级读取） -->
+        <label class="check" id="opt-minrating-wrap" title="只处理选图打分里达到指定星级的图">
+          <input type="checkbox" id="opt-minrating"> 只处理打星图片</label>
+        <span id="opt-minrating-ctrls" class="hidden row-inline" style="gap:6px;align-items:center">
+          <select id="opt-minrating-val" class="num">
+            <option value="1">★ 及以上 (全部已评)</option>
+            <option value="2">★★ 及以上</option>
+            <option value="3" selected>★★★ 及以上 (推荐)</option>
+            <option value="4">★★★★ 及以上</option>
+            <option value="5">仅 ★★★★★</option>
+          </select>
+          <span id="opt-minrating-note" class="notes" style="margin:0"></span>
+          <button type="button" id="opt-minrating-goto" class="btn tiny ghost" title="前往选图打分页查看或调整星级">选图打分 ↗</button>
+        </span>
       </div>
 
       <div class="row-inline run-row">
@@ -576,6 +585,11 @@
       <div class="row-inline wrap" style="margin-top:4px">
         <label class="check"><input type="checkbox" id="cull-recursive"> 包含子目录</label>
       </div>
+      <!-- 批量目录快捷同步提示行 -->
+      <div id="cull-batch-dir-hint" class="cull-dir-helper hidden">
+        <span>💡 批量处理当前选定目录：<b id="cull-batch-dir-path"></b></span>
+        <button type="button" id="cull-use-batch-dir" class="btn tiny">载入此目录</button>
+      </div>
       <div class="notes">JPG / JPEG 文件无损内嵌星级（<b>xmp:Rating</b> 与 <b>分级</b>），0 画质损耗，Windows 资源管理器、Lightroom、Bridge 原生直接显示；1 星自动附「淘汰」关键词。非 JPG 格式自动回退到同名 .xmp 伴生文件。</div>
 
       <!-- 飞牛 fnOS 模式下的授权目录选择器（与批量处理对齐） -->
@@ -591,24 +605,39 @@
         </div>
       </div>
 
-      <!-- 快速打星：缩略图网格 + 直接点星（或键盘 1-5），即刻内嵌写入 -->
-      <div class="outsec" style="margin-top:14px">快速打星 <small>点缩略图进全屏逐张打星 · ← → 切换、1-5 打星、Esc 退出</small></div>
-      <div class="row-inline wrap">
-        <button id="cull-grid-load" class="btn">加载缩略图</button>
-        <!-- 星级过滤（与批量处理联动）：选「X 星及以上」只显示选中的图；
-             批量页勾「只处理选星图片」时按同一档星级过滤输入。all= 不过滤 -->
-        <span id="cull-filter-box" class="hidden">过滤
-          <select id="cull-filter" class="num">
-            <option value="all" selected>全部</option>
-            <option value="1">★ 以上（含未评）</option>
-            <option value="2">★★ 以上</option>
-            <option value="3">★★★ 以上</option>
-            <option value="4">★★★★ 以上</option>
-            <option value="5">仅 ★★★★★</option>
-          </select>
-          <span id="cull-filter-count" class="notes" style="margin:0"></span>
-        </span>
-        <span id="cull-grid-status" class="notes" style="margin:0"></span>
+      <!-- 快速打星：工具条（加载、分级筛选胶囊、一键去导出） -->
+      <div class="outsec" style="margin-top:14px">快速打星 <small>点缩略图进全屏逐张打星 · ← → 切换、1-5 打星（或 X 淘汰 / P 精选）、Esc 退出</small></div>
+      <div class="cull-toolbar">
+        <div class="cull-toolbar-left">
+          <button id="cull-grid-load" class="btn">加载缩略图</button>
+          <!-- 快捷过滤胶囊栏 -->
+          <div id="cull-filter-chips" class="cull-chips hidden">
+            <button type="button" class="cull-chip on" data-filter="all">全部 <span class="badge" id="cull-cnt-all">0</span></button>
+            <button type="button" class="cull-chip" data-filter="unrated">未打星 <span class="badge" id="cull-cnt-unrated">0</span></button>
+            <button type="button" class="cull-chip" data-filter="rated">已打星 <span class="badge" id="cull-cnt-rated">0</span></button>
+            <button type="button" class="cull-chip" data-filter="3">★★★+ <span class="badge" id="cull-cnt-3">0</span></button>
+          </div>
+          <!-- 完整档位下拉选择 -->
+          <span id="cull-filter-box" class="hidden">
+            <select id="cull-filter" class="num">
+              <option value="all">全部</option>
+              <option value="unrated">仅未打星</option>
+              <option value="rated">已打星（≥1星）</option>
+              <option value="1">★ 及以上</option>
+              <option value="2">★★ 及以上</option>
+              <option value="3">★★★ 及以上</option>
+              <option value="4">★★★★ 及以上</option>
+              <option value="5">仅 ★★★★★</option>
+            </select>
+          </span>
+          <span id="cull-grid-status" class="notes" style="margin:0"></span>
+        </div>
+        <div class="cull-toolbar-right">
+          <!-- 核心闭环：一键去批量处理筛选结果 -->
+          <button type="button" id="cull-to-batch" class="btn primary hidden" title="将当前筛选出的图片带回批量处理页并自动勾选对应星级">
+            🚀 批量导出已选 (<span id="cull-export-count">0</span> 张) →
+          </button>
+        </div>
       </div>
       <div id="cull-grid" class="cull-grid"></div>
     </div>
@@ -619,7 +648,12 @@
 <div id="cull-viewer" class="cull-viewer hidden" role="dialog" aria-modal="true">
   <div class="cull-viewer-top">
     <div id="cull-viewer-name" class="cull-viewer-tag"></div>
-    <button type="button" class="cull-viewer-btn close" id="cull-viewer-close" title="关闭全屏 (Esc)">✕</button>
+    <div class="cull-viewer-tools">
+      <label class="cull-viewer-toggle" title="按 1-5 打星后自动切换到下一张，连续打星更顺畅">
+        <input type="checkbox" id="cull-auto-advance" checked> 打星后自动下一张
+      </label>
+      <button type="button" class="cull-viewer-btn close" id="cull-viewer-close" title="关闭全屏 (Esc)">✕</button>
+    </div>
   </div>
   <div class="cull-viewer-canvas">
     <button type="button" class="cull-viewer-nav prev" id="cull-viewer-prev" title="上一张 (←)">‹</button>

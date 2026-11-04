@@ -543,14 +543,127 @@ select.dd-native { position: absolute; width: 1px; height: 1px; opacity: 0; poin
 .llm-pop .field { margin: 0 0 8px; }
 .llm-pop .notes { margin-top: 8px; }
 
+/* ---------- 选图打分：工具栏、胶囊过滤与状态 ---------- */
+.cull-dir-helper {
+  margin-top: 8px;
+  padding: 6px 12px;
+  background: var(--tertiary);
+  border: 1px dashed var(--border-subtle);
+  border-radius: 6px;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.cull-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 10px;
+  padding-bottom: 2px;
+}
+.cull-toolbar-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.cull-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cull-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--tertiary);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 2px;
+}
+.cull-chip {
+  border: 0;
+  background: transparent;
+  color: var(--fg-subtle);
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background .15s, color .15s;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.cull-chip:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+.cull-chip.on {
+  background: var(--pri);
+  color: #fff;
+}
+.cull-chip .badge {
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 10px;
+  background: rgba(0,0,0,.15);
+  font-weight: 600;
+}
+.cull-chip.on .badge {
+  background: rgba(255,255,255,.25);
+  color: #fff;
+}
+
 /* ---------- 快速打星网格 ---------- */
 .cull-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; margin-top: 12px; }
 .cull-tile { position: relative; background: var(--tertiary); border: 2px solid var(--border-subtle); border-radius: 10px; overflow: hidden; cursor: pointer; outline: none; transition: transform .15s ease, border-color .15s ease, box-shadow .15s ease; user-select: none; }
 .cull-tile:hover { transform: translateY(-2px); border-color: var(--border-strong); box-shadow: 0 6px 18px rgba(0,0,0,.15); }
 .cull-tile.focus { border-color: var(--pri); box-shadow: 0 0 0 1px var(--pri), 0 8px 24px rgba(0,0,0,.22); }
-.cull-tile img { width: 100%; aspect-ratio: 4/3; object-fit: cover; display: block; background: var(--tertiary); }
+.cull-tile img { width: 100%; aspect-ratio: 4/3; object-fit: cover; display: block; background: var(--tertiary); transition: opacity .15s, filter .15s; }
 .cull-tile-overlay { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: space-between; padding: 6px 8px; pointer-events: none; background: linear-gradient(180deg, rgba(0,0,0,.55) 0%, rgba(0,0,0,0) 36%, rgba(0,0,0,0) 60%, rgba(0,0,0,.68) 100%); }
 .cull-tile-name { font-size: 11px; color: #f3f4f6; text-shadow: 0 1px 3px rgba(0,0,0,.9); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; font-weight: 500; pointer-events: auto; background: rgba(0,0,0,.45); border-radius: 4px; padding: 2px 6px; width: fit-content; backdrop-filter: blur(3px); }
+.cull-tile-badge {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 4px;
+  backdrop-filter: blur(4px);
+  z-index: 2;
+  pointer-events: none;
+  display: none;
+}
+.cull-tile.rated-reject .cull-tile-badge {
+  display: block;
+  background: rgba(239, 68, 68, 0.88);
+  color: #fff;
+}
+.cull-tile.rated-reject img {
+  opacity: 0.55;
+  filter: grayscale(40%);
+}
+.cull-tile.rated-star .cull-tile-badge {
+  display: block;
+  background: rgba(245, 158, 11, 0.9);
+  color: #fff;
+  box-shadow: 0 1px 3px rgba(0,0,0,.35);
+}
+.cull-tile.rated-top {
+  border-color: #f59e0b;
+}
+.cull-tile.rated-top .cull-tile-badge {
+  display: block;
+  background: linear-gradient(135deg, #f59e0b 0%, #ef4444 100%);
+  color: #fff;
+  box-shadow: 0 2px 6px rgba(245, 158, 11, 0.4);
+}
 .cull-tile-stars { display: flex; align-self: flex-end; gap: 1px; pointer-events: auto; padding: 2px 5px; background: rgba(0,0,0,.45); backdrop-filter: blur(4px); border-radius: 6px; }
 .cull-star { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0; border: 0; background: none; cursor: pointer; color: rgba(255,255,255,.3); filter: drop-shadow(0 1px 2px rgba(0,0,0,.85)); transition: transform .12s ease, color .12s ease; }
 .cull-star svg { width: 14px; height: 14px; fill: currentColor; }
@@ -569,8 +682,12 @@ select.dd-native { position: absolute; width: 1px; height: 1px; opacity: 0; poin
 
 /* ---------- 选图全屏沉浸预览 ---------- */
 .cull-viewer { position: fixed; inset: 0; z-index: 100; background: rgba(5,7,10,.96); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); display: flex; align-items: center; justify-content: center; overflow: hidden; user-select: none; }
-.cull-viewer-top { position: absolute; top: 18px; left: 24px; right: 24px; display: flex; align-items: center; justify-content: space-between; pointer-events: none; z-index: 105; }
+.cull-viewer-top { position: absolute; top: 18px; left: 24px; right: 24px; display: flex; align-items: center; justify-content: space-between; pointer-events: none; z-index: 105; gap: 12px; }
 .cull-viewer-tag { pointer-events: auto; font-size: 13px; font-weight: 500; color: #f3f4f6; background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.12); backdrop-filter: blur(8px); border-radius: 20px; padding: 4px 14px; text-shadow: 0 1px 2px rgba(0,0,0,.6); max-width: min(70vw, 560px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cull-viewer-tools { display: flex; align-items: center; gap: 10px; pointer-events: auto; }
+.cull-viewer-toggle { display: inline-flex; align-items: center; gap: 6px; color: #e5e7eb; font-size: 12px; background: rgba(0,0,0,.45); border: 1px solid rgba(255,255,255,.15); backdrop-filter: blur(8px); padding: 5px 12px; border-radius: 20px; cursor: pointer; user-select: none; }
+.cull-viewer-toggle:hover { background: rgba(0,0,0,.65); border-color: rgba(255,255,255,.3); }
+.cull-viewer-toggle input { cursor: pointer; }
 .cull-viewer-btn.close { pointer-events: auto; width: 34px; height: 34px; border-radius: 50%; border: 1px solid rgba(255,255,255,.12); background: rgba(255,255,255,.1); color: #f3f4f6; font-size: 16px; cursor: pointer; display: flex; align-items: center; justify-content: center; backdrop-filter: blur(8px); transition: background .15s ease, transform .12s ease; }
 .cull-viewer-btn.close:hover { background: rgba(239,68,68,.85); border-color: transparent; transform: scale(1.08); }
 

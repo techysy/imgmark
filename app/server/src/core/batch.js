@@ -10,7 +10,6 @@ const { composeWatermark, composeGroups, applyResize, IMAGE_EXTS, extOf } = requ
 const { ProcessDB } = require('./db');
 const { parseExif } = require('./exif');
 const { renderRename } = require('./rename');
-const { readRatingAsync } = require('./culling');
 
 /** 源扩展名 → encodeCompose 在 format=auto 时实际写出的扩展名 */
 const AUTO_EXT = { '.jpeg': '.jpg', '.tif': '.tiff' };
@@ -150,6 +149,7 @@ async function runBatch(p) {
   // 选图打分联动：读每张图的评星（JPG 内嵌头部毫秒级 / 非 JPG 读同名 sidecar），
   // 星级不足的图计入 skipped。放最前 —— 没选中的图连解码都不该发生
   if (minRating >= 1 && minRating <= 5) {
+    const { readRatingAsync } = require('./culling');
     const keep = [];
     for (const f of list) {
       let rating = 0;
