@@ -56,10 +56,10 @@
      预览与事件绑定都原样保留，切走再切回不丢；角标显示监听数与任务进度） -->
 <nav class="nav" id="nav">
   <button type="button" data-view="style" class="active">水印样式</button>
+  <button type="button" data-view="cull">选图</button>
   <button type="button" data-view="batch">批量处理<span class="cnt hidden" id="cnt-job"></span></button>
   <button type="button" data-view="watch">文件夹监听<span class="cnt hidden" id="cnt-watch">0</span></button>
   <button type="button" data-view="copy">发布</button>
-  <button type="button" data-view="cull">选图</button>
 </nav>
 
 <main>
@@ -298,10 +298,96 @@
     </div>
   </section>
 
-  <section class="view" id="view-batch">
-    <!-- ② 图片来源 -->
+  <section class="view" id="view-cull">
+    <!-- 选图打分：JPG 直接内嵌评星，Windows 资源管理器 / Lightroom 直接显示星星，无碎文件 -->
     <div class="card">
-      <h2>② 图片来源</h2>
+      <h2>② 选图打分 <small>JPG 直接内嵌写入星级，Windows 资源管理器 / Lightroom 打开即见，无碎文件</small></h2>
+      <div class="row-inline">
+        <input type="text" id="cull-dir" placeholder="图片目录（绝对路径），如 C:\photos\2026-10" class="path-input" style="flex:1;min-width:240px">
+        <button id="cull-dir-pick" class="btn hidden">选择文件夹</button>
+      </div>
+      <div class="row-inline wrap" style="margin-top:4px">
+        <label class="check"><input type="checkbox" id="cull-recursive"> 包含子目录</label>
+      </div>
+      <!-- 批量目录快捷同步提示行 -->
+      <div id="cull-batch-dir-hint" class="cull-dir-helper hidden">
+        <span>💡 批量处理当前选定目录：<b id="cull-batch-dir-path"></b></span>
+        <button type="button" id="cull-use-batch-dir" class="btn tiny">载入此目录</button>
+      </div>
+      <div class="notes">JPG / JPEG 文件无损内嵌星级（<b>xmp:Rating</b> 与 <b>分级</b>），0 画质损耗，Windows 资源管理器、Lightroom、Bridge 原生直接显示；1 星自动附「淘汰」关键词。非 JPG 格式自动回退到同名 .xmp 伴生文件。</div>
+
+      <!-- 飞牛 fnOS 模式下的授权目录选择器（与批量处理对齐） -->
+      <div id="cull-fnos-box" class="hidden" style="margin: 12px 0; padding: 12px; background: var(--tertiary); border-radius: 8px; border: 1px solid var(--border-subtle);">
+        <div class="row-inline" style="margin-bottom:8px; justify-content:space-between">
+          <span style="font-weight:600;font-size:13px">📁 飞牛授权目录</span>
+          <button id="cull-fnos-pick" class="btn primary">授权新目录</button>
+        </div>
+        <div id="cull-fnos-folders" class="folder-list"></div>
+        <div id="cull-fnos-browser" class="browser hidden" style="margin-top:8px">
+          <div class="crumbs" id="cull-fnos-crumbs"></div>
+          <div id="cull-fnos-entries" class="entries"></div>
+        </div>
+      </div>
+
+      <!-- 快速打星：工具条（加载、分级筛选胶囊、一键去导出） -->
+      <div class="outsec" style="margin-top:14px">快速打星 <small>点缩略图进全屏逐张打星 · ← → 切换、1-5 打星（或 X 淘汰 / P 精选）、Esc 退出</small></div>
+      <div class="cull-toolbar">
+        <div class="cull-toolbar-left">
+          <button id="cull-grid-load" class="btn">加载缩略图</button>
+          <!-- 快捷过滤胶囊栏 -->
+          <div id="cull-filter-chips" class="cull-chips hidden">
+            <button type="button" class="cull-chip on" data-filter="all">全部 <span class="badge" id="cull-cnt-all">0</span></button>
+            <button type="button" class="cull-chip" data-filter="unrated">未打星 <span class="badge" id="cull-cnt-unrated">0</span></button>
+            <button type="button" class="cull-chip" data-filter="rated">已打星 <span class="badge" id="cull-cnt-rated">0</span></button>
+            <button type="button" class="cull-chip" data-filter="3">★★★+ <span class="badge" id="cull-cnt-3">0</span></button>
+          </div>
+          <!-- 完整档位下拉选择 -->
+          <span id="cull-filter-box" class="hidden">
+            <select id="cull-filter" class="num">
+              <option value="all">全部</option>
+              <option value="unrated">仅未打星</option>
+              <option value="rated">已打星（≥1星）</option>
+              <option value="1">★ 及以上</option>
+              <option value="2">★★ 及以上</option>
+              <option value="3">★★★ 及以上</option>
+              <option value="4">★★★★ 及以上</option>
+              <option value="5">仅 ★★★★★</option>
+            </select>
+          </span>
+          <span id="cull-grid-status" class="notes" style="margin:0"></span>
+        </div>
+        <div class="cull-toolbar-right">
+          <!-- 关联设置摘要：清晰展示方案、重命名、裁剪与尺寸的联动状态 -->
+          <div id="cull-export-sync" class="cull-sync-group hidden">
+            <span class="cull-sync-title">已关联规则：</span>
+            <button type="button" class="cull-sync-pill" id="cull-sync-preset" title="点击切换水印方案或设为仅导出">
+              <span class="k">方案</span> <span class="v" id="cull-val-preset">默认方案</span>
+            </button>
+            <button type="button" class="cull-sync-pill" id="cull-sync-rename" title="点击修改重命名模板">
+              <span class="k">重命名</span> <span class="v" id="cull-val-rename">原名_wm</span>
+            </button>
+            <button type="button" class="cull-sync-pill" id="cull-sync-crop" title="点击弹窗设置裁剪比例">
+              <span class="k">裁剪</span> <span class="v" id="cull-val-crop">不裁剪</span>
+            </button>
+            <button type="button" class="cull-sync-pill" id="cull-sync-size" title="点击弹窗设置长边上限与画质">
+              <span class="k">尺寸</span> <span class="v" id="cull-val-size">原尺寸</span>
+            </button>
+          </div>
+          <!-- 核心闭环：前往批量处理开跑 -->
+          <button type="button" id="cull-to-batch" class="btn primary hidden" title="带入上述全部设置与选中的图片，前往批量处理页开跑">
+            <span class="btn-ic" id="cull-export-ic"></span>
+            <span>前往批量处理 (已选 <span id="cull-export-count">0</span> 张)</span>
+          </button>
+        </div>
+      </div>
+      <div id="cull-grid" class="cull-grid"></div>
+    </div>
+  </section>
+
+  <section class="view" id="view-batch">
+    <!-- ③ 图片来源 -->
+    <div class="card">
+      <h2>③ 图片来源</h2>
       <div class="tabs">
         <button class="tab" data-mode="fnos">飞牛授权目录</button>
         <button class="tab" data-mode="local">本地路径</button>
@@ -349,10 +435,10 @@
       </div>
     </div>
 
-    <!-- ③ 输出设置：LR 导出对话框式分区 —— 文件设置（命名/格式/质量）→ 位置（去哪/冲突怎么办）
+    <!-- ④ 输出设置：LR 导出对话框式分区 —— 文件设置（命名/格式/质量）→ 位置（去哪/冲突怎么办）
          → 选项（范围/后处理）。每区一条 outsec 标题，控件之间不再跨区混排 -->
     <div class="card">
-      <h2>③ 输出设置</h2>
+      <h2>④ 输出设置</h2>
 
       <div class="outsec">文件设置 <small>命名 · 格式 · 画质</small></div>
       <!-- 重命名：入口只占一个按钮，模板编辑进弹窗（token 面板/示例/命名预设都在弹窗里） -->
@@ -465,7 +551,7 @@
             <option value="5">仅 ★★★★★</option>
           </select>
           <span id="opt-minrating-note" class="notes" style="margin:0"></span>
-          <button type="button" id="opt-minrating-goto" class="btn tiny ghost" title="前往选图打分页查看或调整星级">选图打分 ↗</button>
+          <button type="button" id="opt-minrating-goto" class="btn tiny ghost" title="前往选图打分页查看或调整星级">打开选图</button>
         </span>
       </div>
 
@@ -475,9 +561,9 @@
       </div>
     </div>
 
-    <!-- ④ 任务 -->
+    <!-- ⑤ 任务 -->
     <div class="card">
-      <h2>④ 任务进度</h2>
+      <h2>⑤ 任务进度</h2>
       <div class="progress"><div id="bar"></div></div>
       <div id="job-summary" class="muted">空闲</div>
       <div id="job-log" class="log"></div>
@@ -485,9 +571,9 @@
   </section>
 
   <section class="view" id="view-watch">
-    <!-- ⑤ 文件夹监听 -->
+    <!-- ⑥ 文件夹监听 -->
     <div class="card">
-      <h2>⑤ 文件夹监听 <small>新图片落盘自动加水印 · 本地数据库校验不重复处理</small></h2>
+      <h2>⑥ 文件夹监听 <small>新图片落盘自动加水印 · 本地数据库校验不重复处理</small></h2>
       <div class="row-inline">
         <input type="text" id="watch-dir" placeholder="监听目录（绝对路径），如 C:\photos\inbox" class="path-input" style="flex:1;min-width:240px">
         <button id="watch-dir-pick" class="btn hidden">选择文件夹</button>
@@ -509,7 +595,7 @@
   <section class="view" id="view-copy">
     <!-- 发布:上传待发布图片 + 选平台 + 简单描述场景;历史截图作风格参考 -->
     <div class="card">
-      <h2>⑥ 平台与模型 <small>平台规则为默认经验值,请按实际发布效果调整 · 只生成文字,手动复制到平台发布</small></h2>
+      <h2>⑦ 平台与模型 <small>平台规则为默认经验值,请按实际发布效果调整 · 只生成文字,手动复制到平台发布</small></h2>
       <div class="row">
         <div class="field">
           <label>平台</label>
@@ -534,7 +620,7 @@
 
     <div class="copy-split">
       <div class="card">
-        <h2>⑦ 待发布图片与场景 <small>可多选组图 · 也可直接拖图片进下面的框</small></h2>
+        <h2>⑧ 待发布图片与场景 <small>可多选组图 · 也可直接拖图片进下面的框</small></h2>
         <div class="row">
           <label class="file-btn" id="copy-image-btn">选择待发布图片（可多选，最多 9 张）
             <input type="file" id="copy-image" accept="image/*" multiple hidden>
@@ -553,7 +639,7 @@
       </div>
 
       <div class="card">
-        <h2>⑧ 历史截图 <small>过往发过的内容,作为语气与话题习惯的参考(最多选 3 张)</small></h2>
+        <h2>⑨ 历史截图 <small>过往发过的内容,作为语气与话题习惯的参考(最多选 3 张)</small></h2>
         <div class="row">
           <label class="file-btn">添加参考截图
             <input type="file" id="copy-ref-file" accept="image/*" hidden>
@@ -565,98 +651,12 @@
     </div>
 
     <div class="card">
-      <h2>⑨ 生成</h2>
+      <h2>⑩ 生成</h2>
       <div class="row-inline">
         <button id="copy-generate" class="btn primary">生成文案</button>
         <span id="copy-status" class="notes" style="margin:0"></span>
       </div>
       <div id="copy-result"></div>
-    </div>
-  </section>
-
-  <section class="view" id="view-cull">
-    <!-- 选图打分：JPG 直接内嵌评星，Windows 资源管理器 / Lightroom 直接显示星星，无碎文件 -->
-    <div class="card">
-      <h2>⑩ 选图打分 <small>JPG 直接内嵌写入星级，Windows 资源管理器 / Lightroom 打开即见，无碎文件</small></h2>
-      <div class="row-inline">
-        <input type="text" id="cull-dir" placeholder="图片目录（绝对路径），如 C:\photos\2026-10" class="path-input" style="flex:1;min-width:240px">
-        <button id="cull-dir-pick" class="btn hidden">选择文件夹</button>
-      </div>
-      <div class="row-inline wrap" style="margin-top:4px">
-        <label class="check"><input type="checkbox" id="cull-recursive"> 包含子目录</label>
-      </div>
-      <!-- 批量目录快捷同步提示行 -->
-      <div id="cull-batch-dir-hint" class="cull-dir-helper hidden">
-        <span>💡 批量处理当前选定目录：<b id="cull-batch-dir-path"></b></span>
-        <button type="button" id="cull-use-batch-dir" class="btn tiny">载入此目录</button>
-      </div>
-      <div class="notes">JPG / JPEG 文件无损内嵌星级（<b>xmp:Rating</b> 与 <b>分级</b>），0 画质损耗，Windows 资源管理器、Lightroom、Bridge 原生直接显示；1 星自动附「淘汰」关键词。非 JPG 格式自动回退到同名 .xmp 伴生文件。</div>
-
-      <!-- 飞牛 fnOS 模式下的授权目录选择器（与批量处理对齐） -->
-      <div id="cull-fnos-box" class="hidden" style="margin: 12px 0; padding: 12px; background: var(--tertiary); border-radius: 8px; border: 1px solid var(--border-subtle);">
-        <div class="row-inline" style="margin-bottom:8px; justify-content:space-between">
-          <span style="font-weight:600;font-size:13px">📁 飞牛授权目录</span>
-          <button id="cull-fnos-pick" class="btn primary">授权新目录</button>
-        </div>
-        <div id="cull-fnos-folders" class="folder-list"></div>
-        <div id="cull-fnos-browser" class="browser hidden" style="margin-top:8px">
-          <div class="crumbs" id="cull-fnos-crumbs"></div>
-          <div id="cull-fnos-entries" class="entries"></div>
-        </div>
-      </div>
-
-      <!-- 快速打星：工具条（加载、分级筛选胶囊、一键去导出） -->
-      <div class="outsec" style="margin-top:14px">快速打星 <small>点缩略图进全屏逐张打星 · ← → 切换、1-5 打星（或 X 淘汰 / P 精选）、Esc 退出</small></div>
-      <div class="cull-toolbar">
-        <div class="cull-toolbar-left">
-          <button id="cull-grid-load" class="btn">加载缩略图</button>
-          <!-- 快捷过滤胶囊栏 -->
-          <div id="cull-filter-chips" class="cull-chips hidden">
-            <button type="button" class="cull-chip on" data-filter="all">全部 <span class="badge" id="cull-cnt-all">0</span></button>
-            <button type="button" class="cull-chip" data-filter="unrated">未打星 <span class="badge" id="cull-cnt-unrated">0</span></button>
-            <button type="button" class="cull-chip" data-filter="rated">已打星 <span class="badge" id="cull-cnt-rated">0</span></button>
-            <button type="button" class="cull-chip" data-filter="3">★★★+ <span class="badge" id="cull-cnt-3">0</span></button>
-          </div>
-          <!-- 完整档位下拉选择 -->
-          <span id="cull-filter-box" class="hidden">
-            <select id="cull-filter" class="num">
-              <option value="all">全部</option>
-              <option value="unrated">仅未打星</option>
-              <option value="rated">已打星（≥1星）</option>
-              <option value="1">★ 及以上</option>
-              <option value="2">★★ 及以上</option>
-              <option value="3">★★★ 及以上</option>
-              <option value="4">★★★★ 及以上</option>
-              <option value="5">仅 ★★★★★</option>
-            </select>
-          </span>
-          <span id="cull-grid-status" class="notes" style="margin:0"></span>
-        </div>
-        <div class="cull-toolbar-right">
-          <!-- 关联设置摘要：清晰展示方案、重命名、裁剪与尺寸的联动状态 -->
-          <div id="cull-export-sync" class="cull-sync-group hidden">
-            <span class="cull-sync-title">已关联规则：</span>
-            <button type="button" class="cull-sync-pill" id="cull-sync-preset" title="点击切换水印方案或设为仅导出">
-              <span class="k">方案</span> <span class="v" id="cull-val-preset">默认方案</span>
-            </button>
-            <button type="button" class="cull-sync-pill" id="cull-sync-rename" title="点击修改重命名模板">
-              <span class="k">重命名</span> <span class="v" id="cull-val-rename">原名_wm</span>
-            </button>
-            <button type="button" class="cull-sync-pill" id="cull-sync-crop" title="点击弹窗设置裁剪比例">
-              <span class="k">裁剪</span> <span class="v" id="cull-val-crop">不裁剪</span>
-            </button>
-            <button type="button" class="cull-sync-pill" id="cull-sync-size" title="点击弹窗设置长边上限与画质">
-              <span class="k">尺寸</span> <span class="v" id="cull-val-size">原尺寸</span>
-            </button>
-          </div>
-          <!-- 核心闭环：前往批量处理开跑（不再误导为直接导出） -->
-          <button type="button" id="cull-to-batch" class="btn primary hidden" title="带入上述全部设置与选中的图片，前往批量处理页开跑">
-            <span class="btn-ic" id="cull-export-ic"></span>
-            <span>前往批量处理 (已选 <span id="cull-export-count">0</span> 张) →</span>
-          </button>
-        </div>
-      </div>
-      <div id="cull-grid" class="cull-grid"></div>
     </div>
   </section>
 </main>
@@ -846,12 +846,12 @@
     <div id="preset-dlg-list" class="preset-dlg-list"></div>
     <div class="notes" style="margin-top:10px">如需新建方案或细致微调 Logo 水印布局，可随时前往「水印样式」页设计。</div>
     <div class="app-dlg-btns">
-      <button type="button" class="btn ghost" id="preset-dlg-to-style">前往水印样式页 ↗</button>
+      <button type="button" class="btn ghost" id="preset-dlg-to-style">去水印样式页配置</button>
       <button type="button" class="btn" id="preset-dlg-cancel">取消</button>
       <button type="button" class="btn primary" id="preset-dlg-save">确定套用</button>
     </div>
   </div>
 </div>
-<script type="module" src="app.js?v=1.0.0.8"></script>
+<script type="module" src="app.js?v=1.0.0.9"></script>
 </body>
 </html>

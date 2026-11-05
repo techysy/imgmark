@@ -62,7 +62,7 @@ let prepareGeneration = 0;
 
 // ---------- 视图导航（CreditDaddy 模式：三个视图 DOM 常驻、只做显隐） ----------
 // 表单状态/预览/事件绑定都不随切走而销毁，切回即原样；当前视图存 localStorage
-const VIEWS = ['style', 'batch', 'watch', 'copy', 'cull'];
+const VIEWS = ['style', 'cull', 'batch', 'watch', 'copy'];
 function goView(v) {
   if (!VIEWS.includes(v)) v = 'style';
   document.querySelectorAll('#nav button').forEach((b) => b.classList.toggle('active', b.dataset.view === v));
@@ -1998,7 +1998,7 @@ function renameSample(tpl) {
     const v = Object.prototype.hasOwnProperty.call(RENAME_SAMPLES, k) ? RENAME_SAMPLES[k] : m;
     return k === 'n' && pad ? v.padStart(Math.min(6, +pad), '0') : v;
   });
-  return { ok: true, text: `→ 示例：${shown}.jpg` };
+  return { ok: true, text: `效果示例：${shown}.jpg` };
 }
 
 /** 汇总行：入口按钮旁一句当前状态（模板长了截断，完整内容在弹窗里） */
@@ -2139,7 +2139,7 @@ async function refreshWatchers() {
           <span>📁 ${esc(w.inputDir)}${w.recursive ? '（含子目录）' : ''}</span>
           <span class="tag">${w.status === 'watching' ? '● 监听中' : w.status === 'paused' ? '⏸ 已暂停' : w.status}</span>
         </div>
-        <div class="muted">→ ${esc(w.outputDir)}${w.presetId ? ' · 绑定方案「' + esc((presets.find((p) => p.id === w.presetId) || {}).name || w.presetId.slice(0, 8)) + '」' : ''} · 已处理 ${w.stats.processed} · 跳过 ${w.stats.skipped} · 失败 ${w.stats.failed}${w.lastError ? ' · ' + esc(w.lastError) : ''}${w.note ? ' · ' + esc(w.note) : ''}</div>
+        <div class="muted">输出至 ${esc(w.outputDir)}${w.presetId ? ' · 绑定方案「' + esc((presets.find((p) => p.id === w.presetId) || {}).name || w.presetId.slice(0, 8)) + '」' : ''} · 已处理 ${w.stats.processed} · 跳过 ${w.stats.skipped} · 失败 ${w.stats.failed}${w.lastError ? ' · ' + esc(w.lastError) : ''}${w.note ? ' · ' + esc(w.note) : ''}</div>
         <div class="row-inline" style="gap:6px;margin:0">
           <button class="btn tiny" data-rescan="${w.id}">立即扫描</button>
           <button class="btn tiny ghost" data-del="${w.id}">删除</button>
