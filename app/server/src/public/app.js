@@ -59,6 +59,7 @@ function applyLayers() {
 let cropMode = false, dragStart = null;
 let previewOrient = 'landscape'; // 样式预览示例图方向：landscape|portrait（仅预览用）
 let prepareGeneration = 0;
+let dlTimer = null; // 下载页轮询定时器（goView → ensureDlPolling 引用；声明必须在这之前，否则 TDZ 崩页面）
 
 // ---------- 视图导航（CreditDaddy 模式：三个视图 DOM 常驻、只做显隐） ----------
 // 表单状态/预览/事件绑定都不随切走而销毁，切回即原样；当前视图存 localStorage
@@ -3864,7 +3865,7 @@ window.__imgmarkState = state; // 调试句柄（module 作用域外部不可见
 
 // ---------- 下载 tab（yt-dlp） ----------
 // 切到下载页才轮询，离开页面停止；任务列表由服务端持久化，刷新即恢复
-let dlTimer = null;
+// （dlTimer 声明在文件前部 goView 之前 —— goView 在 init 时就可能调 ensureDlPolling）
 function fmtDlSize(n) {
   if (!n && n !== 0) return '';
   if (n >= 1024 * 1024 * 1024) return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
