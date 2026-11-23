@@ -3813,13 +3813,22 @@ function renderDlList(jobs, dir) {
       : j.status === 'queued' ? '排队中…'
       : j.status === 'cancelled' ? '<span style="color:var(--muted)">已取消</span>'
       : `<span style="color:var(--bad)">✗ ${esc(j.error || '失败')}</span>`;
-    const meta = [j.status === 'done' ? fmtDlSize(j.size) : '', j.createdAt ? new Date(j.createdAt).toLocaleString() : '']
+    const meta = [j.tool ? (j.tool === 'gallery-dl' ? '图片' : '视频') : '', j.status === 'done' ? fmtDlSize(j.size) : '', j.createdAt ? new Date(j.createdAt).toLocaleString() : '']
       .filter(Boolean).join(' · ');
     const bar = (j.status === 'running') ? `<div class="progress"><div id="dl-bar-${j.id}" style="height:100%;width:${j.progress || 0}%;background:var(--pri);transition:width .3s"></div></div>` : '';
     const urlLine = `<div class="dl-meta" style="margin-top:4px;word-break:break-all">${esc(j.url)}</div>`;
     const actions = [];
     if (j.status === 'done') {
-      actions.push(`<a class="btn tiny" href="${apiUrl(`/api/download/${j.id}/file`)}" download="${esc(j.title)}">保存到本机</a>`);
+      if (j.isDir && Array.isArray(j.files) && j.files.length) {
+        // 组图：逐个下载 + 全部数量提示
+        actions.push(`<span class="dl-meta">共 ${j.files.length} 个文件：</span>`);
+        j.files.slice(0, 30).forEach((f, i) => {
+          actions.push(`<a class="btn tiny" href="${apiUrl(`/api/download/${j.id}/file/${encodeURIComponent(f.name)}`)}" download="${esc(f.name.split('/').pop())}">${i + 1}. ${esc(truncMid(f.name.split('/').pop(), 22))}</a>`);
+        });
+        if (j.files.length > 30) actions.push(`<span class="dl-meta">…其余在服务器目录里</span>`);
+      } else {
+        actions.push(`<a class="btn tiny" href="${apiUrl(`/api/download/${j.id}/file`)}" download="${esc(j.title)}">保存到本机</a>`);
+      }
       if (native) actions.push(`<button type="button" class="btn tiny" data-dl-open="${j.id}">打开文件夹</button>`);
       actions.push(`<button type="button" class="btn tiny ghost" data-dl-del="${j.id}">删记录</button>`);
     } else if (j.status === 'running' || j.status === 'queued') {
@@ -3853,6 +3862,12 @@ async function pollDlJobs() {
   try {
     const d = await api('/api/download/jobs');
     renderDlList(d.jobs || [], d.dir);
+    // cookies 与工具可用性状态（只在首次或有变化时更新）
+    const cs = $('dl-cookie-state');
+    if (cs) {
+      const tools = [d.available ? 'yt-dlp ✓' : 'yt-dlp ✗（pip install -U yt-dlp）', d.galleryDl ? 'gallery-dl ✓' : 'gallery-dl ✗（图片帖需要，pip install -U gallery-dl）'].join(' · ');
+      cs.textContent = `${tools} · cookies：${d.hasCookies ? '已配置 ✓' : '未配置（Instagram / 小红书需要登录的内容要配）'}`;
+    }
     const active = (d.jobs || []).some((j) => j.status === 'running' || j.status === 'queued');
     if (active && !$('view-download').classList.contains('active')) {
       // 有任务在跑但人不在下载页：停下轮询，切回页面时 pollDlJobs 再启动

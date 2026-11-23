@@ -1,6 +1,8 @@
 'use strict';
 /**
  * 视频下载器：调本机 yt-dlp 把链接（Instagram / 抖音 / YouTube 等）下到下载目录。
+ * 图片帖走 gallery-dl（Instagram / 小红书等）；cookies.txt 放到下载目录 cookies.txt
+ * 或在 UI 里设置后，对要登录的平台（Instagram / 小红书）自动带上。
  * 任务在内存里跑，记录持久化到 downloads/jobs.json；重启后 running 的任务标失败，文件保留。
  * 限制：同时最多 2 个下载（与批量处理上限同量级）；URL 仅接受 http/https。
  */
@@ -12,11 +14,11 @@ const crypto = require('crypto');
 const MAX_ACTIVE_DOWNLOADS = 2;
 const KEEP_JOBS = 50;
 
-/** 找 yt-dlp 可执行文件：PATH 上的 yt-dlp(.exe) → Python Scripts 常见位置。找不到返回 null（走 python -m 兜底） */
-function findYtDlpExe() {
+/** 找 Python Scripts 目录下的可执行文件（pip 装的命令行工具） */
+function findScriptExe(name) {
   const cands = [];
   for (const d of (process.env.PATH || '').split(path.delimiter).filter(Boolean)) {
-    cands.push(path.join(d, 'yt-dlp.exe'), path.join(d, 'yt-dlp'));
+    cands.push(path.join(d, `${name}.exe`), path.join(d, name));
   }
   for (const base of [
     process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Python'),
@@ -24,7 +26,7 @@ function findYtDlpExe() {
   ].filter(Boolean)) {
     try {
       for (const ent of fs.readdirSync(base, { withFileTypes: true })) {
-        if (ent.isDirectory()) cands.push(path.join(base, ent.name, 'Scripts', 'yt-dlp.exe'));
+        if (ent.isDirectory()) cands.push(path.join(base, ent.name, 'Scripts', `${name}.exe`));
       }
     } catch { /* 目录不存在则跳过 */ }
   }
@@ -34,8 +36,53 @@ function findYtDlpExe() {
   return null;
 }
 
-/** 从输出里挑出下载完成的最终文件路径（--print after_move:filepath 打印的绝对路径） */
-function pickFinalFile(lines, dir) {
+const findYtDlpExe = () => findScriptExe('yt-dlp');
+const findGalleryDlExe = () => findScriptExe('gallery-dl');
+
+/** 图片帖判定：小红书图片帖 gallery-dl 无能为力（需签名），Instagram 图片帖要看内容。
+ *  策略：一律先 yt-dlp（视频 + 小红书图片帖报"没有视频"都出自它），
+ *  yt-dlp 失败且是"无视频"类错误时自动降级 gallery-dl 重试一次。 */
+function pickTool(url) {
+  return 'yt-dlp';
+}
+
+/** yt-dlp 的报错是否值得用 gallery-dl 重试（图片帖没有视频流） */
+function isNoVideoError(err) {
+  return /No video formats|没有视频|unsupported URL|no video/i.test(err || '');
+}
+
+/** 是否登录墙类报错（各工具文案不一：401 / empty media response / login…） */
+function isAuthError(err) {
+  return /login|登录|Unauthorized|401|认证|Forbidden|403|empty media response|cookies/i.test(err || '');
+}
+
+/** 统计目录总大小（gallery-dl 组图子目录） */
+function countDirSize(dir) {
+  let total = 0;
+  try {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      total += ent.isDirectory() ? countDirSize(full) : (fs.statSync(full).size || 0);
+    }
+  } catch { /* 忽略 */ }
+  return total;
+}
+
+/** 列出目录下全部文件（相对路径），供前端逐个下载 */
+function listDirFiles(dir, base) {
+  base = base || dir;
+  const out = [];
+  try {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) out.push(...listDirFiles(full, base));
+      else out.push({ name: path.relative(base, full).replace(/\\/g, '/'), size: fs.statSync(full).size });
+    }
+  } catch { /* 忽略 */ }
+  return out.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** 从输出里挑出下载完成的最终文件路径（--print after_move:filepath 打印的绝对路径） */function pickFinalFile(lines, dir) {
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i].trim();
     if (!line || line.startsWith('[')) continue;
@@ -64,7 +111,12 @@ class DownloadManager {
     this.children = new Map(); // id -> ChildProcess
     this.load();
     this.exe = findYtDlpExe();
+    this.gdlExe = findGalleryDlExe();
+    // cookies 文件：下载目录下 cookies.txt（用户可从浏览器扩展导出后放这里，或在 UI 里指定路径）
+    this.cookiesFile = path.join(this.dir, 'cookies.txt');
   }
+
+  get cookies() { return fs.existsSync(this.cookiesFile) ? this.cookiesFile : ''; }
 
   load() {
     let arr = [];
@@ -86,7 +138,13 @@ class DownloadManager {
   }
 
   list() {
-    return [...this.jobs.values()].slice(0, KEEP_JOBS);
+    return [...this.jobs.values()].slice(0, KEEP_JOBS).map((j) => {
+      // 组图目录任务附带文件清单，前端逐个提供下载
+      if (j.status === 'done' && j.isDir && j.file) {
+        try { return { ...j, files: listDirFiles(j.file) }; } catch { return j; }
+      }
+      return j;
+    });
   }
 
   get(id) { return this.jobs.get(id) || null; }
@@ -98,7 +156,7 @@ class DownloadManager {
   /** 发起下载；返回任务。同一 URL 正在下载时返回已有任务，不重复开 */
   start(url) {
     url = String(url || '').trim();
-    if (!url || url.length > 2048) throw new Error('请提供有效的视频链接');
+    if (!url || url.length > 2048) throw new Error('请提供有效的视频或图片链接');
     if (!/^https?:\/\//i.test(url)) throw new Error('链接必须以 http:// 或 https:// 开头');
     for (const j of this.jobs.values()) {
       if (j.url === url && (j.status === 'running' || j.status === 'queued')) return j;
@@ -107,6 +165,7 @@ class DownloadManager {
     const job = {
       id: crypto.randomBytes(8).toString('hex'),
       url,
+      tool: pickTool(url),
       status: 'queued',
       createdAt: new Date().toISOString(),
     };
@@ -119,26 +178,45 @@ class DownloadManager {
     job.status = 'running';
     job.progress = 0;
     const outLines = [];
-    const args = [
-      '--newline', '--no-playlist', '--no-warnings',
-      '-o', path.join(this.dir, '%(title).80s [%(id)s].%(ext)s'),
-      '--print', 'after_move:filepath',
-      job.url,
-    ];
-    const cmd = this.exe ? this.exe : 'python';
-    const cmdArgs = this.exe ? args : ['-m', 'yt_dlp', ...args];
+    const cookieArgs = this.cookies ? ['--cookies', this.cookies] : [];
+    let cmd, cmdArgs, toolLabel;
+    if (job.tool === 'gallery-dl') {
+      // 图片帖：gallery-dl 下整个帖子（组图全部，按帖子建子目录）
+      toolLabel = 'gallery-dl';
+      if (!this.gdlExe) {
+        job.status = 'failed';
+        job.error = '服务器未安装 gallery-dl，无法下载图片帖。请安装：pip install -U gallery-dl';
+        job.finishedAt = new Date().toISOString();
+        this.save();
+        return;
+      }
+      cmd = this.gdlExe;
+      cmdArgs = [...cookieArgs, '-D', this.dir, job.url];
+    } else {
+      toolLabel = 'yt-dlp';
+      cmd = this.exe ? this.exe : 'python';
+      cmdArgs = this.exe
+        ? ['--newline', '--no-playlist', '--no-warnings', ...cookieArgs,
+           '-o', path.join(this.dir, '%(title).80s [%(id)s].%(ext)s'),
+           '--print', 'after_move:filepath', job.url]
+        : ['-m', 'yt_dlp', '--newline', '--no-playlist', '--no-warnings', ...cookieArgs,
+           '-o', path.join(this.dir, '%(title).80s [%(id)s].%(ext)s'),
+           '--print', 'after_move:filepath', job.url];
+    }
     let child;
     try {
       child = spawn(cmd, cmdArgs, { windowsHide: true });
     } catch (e) {
       job.status = 'failed';
-      job.error = `无法启动 yt-dlp（${e.message}）。请在服务器上安装：pip install -U yt-dlp`;
+      job.error = `无法启动 ${toolLabel}（${e.message}）。请在服务器上安装：pip install -U ${toolLabel}`;
       job.finishedAt = new Date().toISOString();
       this.save();
       return;
     }
     this.children.set(job.id, child);
     const buf = [];
+    // gallery-dl 的 -D 直接按 URL 起子目录；完成后从子目录取产物
+    let gdlDir = null;
     const onData = (chunk, intoErr) => {
       buf.push(...String(chunk).split(/\r?\n|\r/));
       while (buf.length > 1) {
@@ -152,6 +230,12 @@ class DownloadManager {
           const dest = line.match(/\[download\] Destination: (.+)/);
           if (dest) job.title = path.basename(dest[1]).replace(/\.f\d+\.(part|ytdl)?\w*$/i, '');
         }
+        // gallery-dl 进度行形如 ./instagram/USER/post/xxx.jpg
+        const gd = line.match(/^\.?[/\\]([a-z0-9_-]+)[/\\].+\.(jpe?g|png|webp|gif|mp4)$/i);
+        if (gd) {
+          gdlDir = path.join(this.dir, gd[1]);
+          job.progress = Math.min(99, (job.progress || 0) + 8);
+        }
       }
     };
     child.stdout.on('data', (c) => onData(c, false));
@@ -159,7 +243,7 @@ class DownloadManager {
     child.on('error', (e) => {
       this.children.delete(job.id);
       job.status = 'failed';
-      job.error = `无法启动 yt-dlp（${e.message}）。请在服务器上安装：pip install -U yt-dlp`;
+      job.error = `无法启动 ${toolLabel}（${e.message}）。请在服务器上安装：pip install -U ${toolLabel}`;
       job.finishedAt = new Date().toISOString();
       this.save();
     });
@@ -167,21 +251,51 @@ class DownloadManager {
       this.children.delete(job.id);
       if (job.status === 'cancelled') { this.save(); return; }
       if (code === 0) {
-        const file = pickFinalFile(outLines, this.dir);
+        let file = pickFinalFile(outLines, this.dir);
+        // gallery-dl：产物在按平台起的子目录里，把整个子目录当成果
+        if (!file && gdlDir && fs.existsSync(gdlDir)) {
+          file = gdlDir;
+        } else if (!file) {
+          file = pickFinalFile(outLines, this.dir);
+        }
         if (file) {
           job.file = file;
+          job.isDir = fs.statSync(file).isDirectory();
           job.title = path.basename(file);
-          try { job.size = fs.statSync(file).size; } catch { /* 拿不到大小就算了 */ }
+          try { job.size = job.isDir ? countDirSize(file) : fs.statSync(file).size; } catch { /* 拿不到大小就算了 */ }
           job.status = 'done';
         } else {
           job.status = 'failed';
-          job.error = 'yt-dlp 正常退出但没找到产物文件';
+          job.error = `${toolLabel} 正常退出但没找到产物文件`;
         }
       } else {
-        const errs = (job.errLines || []).filter((l) => /ERROR|错误|要求登录|login|private|available/i.test(l));
+        const errs = (job.errLines || []).filter((l) => /ERROR|错误|要求登录|login|private|available|Unauthorized|401|认证|Forbidden|403/i.test(l));
+        const lastErr = errs.length ? errs[errs.length - 1].slice(0, 300)
+          : `${toolLabel} 退出码 ${code}（可能需要登录或地区受限）`;
+        // yt-dlp 说"没有视频"→ 可能是 Instagram 图片帖：自动降级 gallery-dl 重试一次。
+        // 小红书不降级：gallery-dl 没有小红书提取器（笔记接口要签名），重试只会白跑
+        const isXhs = /xiaohongshu\.com|xhslink\.com/i.test(job.url);
+        if (toolLabel === 'yt-dlp' && !isXhs && isNoVideoError(lastErr) && this.gdlExe) {
+          job.status = 'queued';
+          job.progress = 0;
+          job.tool = 'gallery-dl';
+          job.retriedWith = 'gallery-dl';
+          delete job.errLines;
+          this.save();
+          this.run(job);
+          return;
+        }
+        job.error = lastErr;
+        // 明确的登录墙提示用户配 cookies（IG 图片帖的报错是 "empty media response"，同属登录墙）
+        if (isAuthError(job.error)) {
+          job.error = job.error.split(/\.\s*Check if|。\s*See\s/)[0].slice(0, 200)
+            + '。此内容需要登录才能访问：请导出浏览器 cookies.txt 放到下载目录 cookies.txt（页面顶部有说明），配好后重试';
+        }
+        // 小红书图片帖：yt-dlp 报"没有视频"、gallery-dl 又不支持 —— 明说这个组合的边界
+        if (isXhs && isNoVideoError(lastErr)) {
+          job.error = '这是小红书图文笔记（无视频）：目前不支持下载小红书图片，工具链（yt-dlp + gallery-dl）都没有小红书图片提取器，需要登录签名的接口';
+        }
         job.status = 'failed';
-        job.error = errs.length ? errs[errs.length - 1].slice(0, 300)
-          : `yt-dlp 退出码 ${code}（可能需要登录或地区受限）`;
       }
       job.progress = job.status === 'done' ? 100 : (job.progress || 0);
       delete job.errLines;

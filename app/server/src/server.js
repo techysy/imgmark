@@ -1584,7 +1584,7 @@ app.post('/api/copy/generate', uploadRef.array('image', 9), async (req, res) => 
 
 // ---- 视频下载（yt-dlp）----
 app.get('/api/download/jobs', (req, res) => {
-  res.json({ jobs: downloads.list(), dir: downloads.dir, available: !!downloads.exe });
+  res.json({ jobs: downloads.list(), dir: downloads.dir, available: !!downloads.exe, galleryDl: !!downloads.gdlExe, hasCookies: !!downloads.cookies });
 });
 app.post('/api/download/start', express.json(), (req, res) => {
   try {
@@ -1613,7 +1613,18 @@ app.get('/api/download/:id/file', (req, res) => {
   if (!job || !job.file) return res.status(404).json({ error: '文件不存在' });
   if (job.status !== 'done') return res.status(400).json({ error: '任务尚未完成' });
   if (!fs.existsSync(job.file)) return res.status(404).json({ error: '文件已被移动或删除' });
+  if (job.isDir) return res.status(400).json({ error: '组图目录请用 /file/:name 逐个下载' });
   res.download(job.file, job.title || path.basename(job.file));
+});
+// 组图目录里的单个文件（name 是相对 job.file 的路径，防目录穿越）
+app.get('/api/download/:id/file/:name', (req, res) => {
+  const job = downloads.get(req.params.id);
+  if (!job || !job.file || !job.isDir) return res.status(404).json({ error: '文件不存在' });
+  const rel = String(req.params.name || '');
+  const full = path.resolve(job.file, rel);
+  if (!full.startsWith(path.resolve(job.file) + path.sep)) return res.status(400).json({ error: '非法路径' });
+  if (!fs.existsSync(full) || !fs.statSync(full).isFile()) return res.status(404).json({ error: '文件不存在' });
+  res.download(full, path.basename(full));
 });
 
 // 手动快速打星：列出目录里的图片与已有 sidecar 星级，配合缩略图端点渲染网格
