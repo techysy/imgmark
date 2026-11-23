@@ -10,6 +10,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
 const crypto = require('crypto');
+const xhs = require('./xhs');
 
 const MAX_ACTIVE_DOWNLOADS = 2;
 const KEEP_JOBS = 50;
@@ -39,6 +40,16 @@ function findScriptExe(name) {
 const findYtDlpExe = () => findScriptExe('yt-dlp');
 const findGalleryDlExe = () => findScriptExe('gallery-dl');
 
+/** 看文件头判断图片扩展名（小红书 CDN 后缀是自定义的，按字节认） */
+function sniffImageExt(buf) {
+  if (!buf || buf.length < 12) return '';
+  if (buf[0] === 0xff && buf[1] === 0xd8) return 'jpg';
+  if (buf[0] === 0x89 && buf[1] === 0x50) return 'png';
+  if (buf[8] === 0x57 && buf[9] === 0x45 && buf[10] === 0x42 && buf[11] === 0x50) return 'webp';
+  if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46) return 'gif';
+  return '';
+}
+
 /** 图片帖判定：小红书图片帖 gallery-dl 无能为力（需签名），Instagram 图片帖要看内容。
  *  策略：一律先 yt-dlp（视频 + 小红书图片帖报"没有视频"都出自它），
  *  yt-dlp 失败且是"无视频"类错误时自动降级 gallery-dl 重试一次。 */
@@ -56,7 +67,7 @@ function isAuthError(err) {
   return /login|登录|Unauthorized|401|认证|Forbidden|403|empty media response|cookies/i.test(err || '');
 }
 
-/** 统计目录总大小（gallery-dl 组图子目录） */
+/** 统计目录总大小（gallery-dl / 小红书 组图子目录） */
 function countDirSize(dir) {
   let total = 0;
   try {
@@ -66,6 +77,11 @@ function countDirSize(dir) {
     }
   } catch { /* 忽略 */ }
   return total;
+}
+
+/** 删除目录（小红书图文笔记一张图都没下成时清理空目录用） */
+function rmDirSafe(dir) {
+  try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* 忽略 */ }
 }
 
 /** 列出目录下全部文件（相对路径），供前端逐个下载 */
@@ -153,11 +169,19 @@ class DownloadManager {
     return [...this.jobs.values()].filter((j) => j.status === 'running' || j.status === 'queued').length;
   }
 
-  /** 发起下载；返回任务。同一 URL 正在下载时返回已有任务，不重复开 */
-  start(url) {
-    url = String(url || '').trim();
-    if (!url || url.length > 2048) throw new Error('请提供有效的视频或图片链接');
-    if (!/^https?:\/\//i.test(url)) throw new Error('链接必须以 http:// 或 https:// 开头');
+  /** 发起下载；返回任务。同一 URL 正在下载时返回已有任务，不重复开。
+   *  url 可以是整段分享文本：先自动提取其中的 http(s) 链接再校验。 */
+  start(rawInput) {
+    let input = String(rawInput || '').trim();
+    if (!input || input.length > 8192) throw new Error('请提供有效的视频或图片链接');
+    // 分享文本通用：从「35 【骑行｜…】 😆 bYP4sAlhUDjwrw0 😆 https://…」这类文本里提取链接
+    const extracted = xhs.extractUrl(input);
+    if (extracted) input = extracted;
+    if (!/^https?:\/\//i.test(input)) {
+      throw new Error(extracted ? '提取到的链接不完整，请重新复制' : '链接必须以 http:// 或 https:// 开头（可直接粘贴整段分享文本，会自动提取链接）');
+    }
+    const url = input;
+    if (url.length > 2048) throw new Error('链接过长，请检查是否复制完整');
     for (const j of this.jobs.values()) {
       if (j.url === url && (j.status === 'running' || j.status === 'queued')) return j;
     }
@@ -175,6 +199,143 @@ class DownloadManager {
   }
 
   run(job) {
+    job.status = 'running';
+    job.progress = 0;
+    // 小红书走页面解析：视频笔记 = 视频交 yt-dlp + 相册图直链一起下；图文笔记 = 只下相册图。
+    // 解析失败（风控/xsec_token 失效）时回落原 yt-dlp 流程，不让任务直接死掉
+    if (xhs.isXhsUrl(job.url)) {
+      this.runXhs(job).catch((e) => {
+        job.status = 'failed';
+        job.error = `小红书笔记解析失败：${e.message}`;
+        job.finishedAt = new Date().toISOString();
+        this.save();
+      });
+      return;
+    }
+    this.runTool(job);
+  }
+
+  /** 小红书：抓页面 INITIAL_STATE 拿相册图直链 + 视频交给 yt-dlp */
+  async runXhs(job) {
+    let note;
+    try {
+      note = await xhs.fetchNote(job.url);
+    } catch (e) {
+      // 页面拿不到（风控/需登录）→ 回落 yt-dlp，行为与旧版一致
+      job.noteFallback = e.message;
+      this.runTool(job);
+      return;
+    }
+    const { type, title, images } = xhs.noteToItems(note);
+    if (title) job.title = title.slice(0, 80);
+    job.progress = 5;
+
+    // 目标子目录：下载目录/小红书_<笔记id或hash>/<文件按序号命名>
+    const noteId = (job.url.match(/(?:explore|discovery\/item)\/([0-9a-f]{16,24})/i) || [])[1]
+      || crypto.randomBytes(6).toString('hex');
+    const safeTitle = (title || 'note').replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 50) || 'note';
+    const destDir = path.join(this.dir, `小红书_${safeTitle}_${noteId.slice(-8)}`);
+    fs.mkdirSync(destDir, { recursive: true });
+
+    let downloaded = 0;
+    for (let i = 0; i < images.length; i++) {
+      if (job.status === 'cancelled') return;
+      try {
+        const res = await fetch(images[i], { headers: { 'User-Agent': xhs.UA, 'Referer': 'https://www.xiaohongshu.com/' } });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const buf = Buffer.from(await res.arrayBuffer());
+        const ext = sniffImageExt(buf) || 'jpg';
+        fs.writeFileSync(path.join(destDir, String(i + 1).padStart(2, '0') + '.' + ext), buf);
+        downloaded++;
+        job.progress = 5 + Math.round((downloaded / Math.max(1, images.length)) * (type === 'video' ? 45 : 90));
+      } catch (e) {
+        (job.warnLines = job.warnLines || []).push(`第 ${i + 1} 张图下载失败：${e.message}`);
+      }
+    }
+
+    // 图文笔记：图片下完就收工（一张都没下成 → 清掉空目录、报错）
+    if (type !== 'video') {
+      if (!downloaded) {
+        rmDirSafe(destDir);
+        throw new Error((job.warnLines || []).length
+          ? `图片下载全部失败（${job.warnLines[0]}）`
+          : '笔记里没有可下载的图片');
+      }
+      job.file = destDir;
+      job.isDir = true;
+      try { job.size = countDirSize(destDir); } catch { /* 忽略 */ }
+      job.status = 'done';
+      job.progress = 100;
+      job.finishedAt = new Date().toISOString();
+      this.save();
+      return;
+    }
+
+    // 视频笔记：视频交 yt-dlp 下到刚才的子目录（图片已在里面），yt-dlp 失败也不影响已下的图
+    const ytArgs = ['--newline', '--no-playlist', '--no-warnings',
+      ...(this.cookies ? ['--cookies', this.cookies] : []),
+      '-o', path.join(destDir, '%(title).80s [%(id)s].%(ext)s'),
+      '--print', 'after_move:filepath', job.url];
+    const videoJob = { ...job, errLines: [] };
+    const ytCmd = this.exe || 'python';
+    const ytFullArgs = this.exe ? ytArgs : ['-m', 'yt_dlp', ...ytArgs];
+    await new Promise((resolve) => {
+      const child = spawn(ytCmd, ytFullArgs, { windowsHide: true });
+      this.children.set(job.id, child);
+      let outBuf = [];
+      const onLine = (line, intoErr) => {
+        line = line.trim();
+        if (!line) return;
+        if (intoErr) { videoJob.errLines.push(line); return; }
+        outBuf.push(line);
+        const m = line.match(/^\[download\]\s+([\d.]+)%/);
+        if (m) job.progress = 50 + Math.round(parseFloat(m[1]) * 0.5);
+      };
+      const onData = (chunk, intoErr) => {
+        String(chunk).split(/\r?\n|\r/).forEach((l) => onLine(l, intoErr));
+      };
+      child.stdout.on('data', (c) => onData(c, false));
+      child.stderr.on('data', (c) => onData(c, true));
+      child.on('error', (e) => {
+        this.children.delete(job.id);
+        videoJob.videoErr = `无法启动 yt-dlp（${e.message}）`;
+        resolve();
+      });
+      child.on('close', (code) => {
+        this.children.delete(job.id);
+        if (code === 0) {
+          const f = pickFinalFile(outBuf, destDir);
+          if (f) videoJob.videoFile = f;
+        } else {
+          videoJob.videoErr = (videoJob.errLines || []).filter((l) => /ERROR|错误/i.test(l))
+            .slice(-1)[0] || `yt-dlp 退出码 ${code}`;
+        }
+        resolve();
+      });
+    });
+    if (job.status === 'cancelled') { rmDirSafe(destDir); return; }
+    // 收尾：目录作成果；视频失败不推翻任务（图片已在），错误挂在 videoError 上
+    if (!downloaded && videoJob.videoErr) {
+      rmDirSafe(destDir);
+      job.status = 'failed';
+      job.error = `视频下载失败：${videoJob.videoErr}`;
+      job.finishedAt = new Date().toISOString();
+      this.save();
+      return;
+    }
+    job.file = destDir;
+    job.isDir = true;
+    try { job.size = countDirSize(destDir); } catch { /* 忽略 */ }
+    job.status = 'done';
+    job.progress = 100;
+    if (videoJob.videoErr) job.videoError = videoJob.videoErr;
+    if (videoJob.videoFile) job.videoFile = videoJob.videoFile;
+    delete job.errLines;
+    job.finishedAt = new Date().toISOString();
+    this.save();
+  }
+
+  runTool(job) {
     job.status = 'running';
     job.progress = 0;
     const outLines = [];
@@ -291,9 +452,9 @@ class DownloadManager {
           job.error = job.error.split(/\.\s*Check if|。\s*See\s/)[0].slice(0, 200)
             + '。此内容需要登录才能访问：请导出浏览器 cookies.txt 放到下载目录 cookies.txt（页面顶部有说明），配好后重试';
         }
-        // 小红书图片帖：yt-dlp 报"没有视频"、gallery-dl 又不支持 —— 明说这个组合的边界
-        if (isXhs && isNoVideoError(lastErr)) {
-          job.error = '这是小红书图文笔记（无视频）：目前不支持下载小红书图片，工具链（yt-dlp + gallery-dl）都没有小红书图片提取器，需要登录签名的接口';
+        // 小红书：页面解析已回落 yt-dlp 仍失败 —— 链接里的 xsec_token 大概率失效或内容需登录
+        if (isXhs) {
+          job.error = '小红书笔记下载失败：页面解析没拿到数据，yt-dlp 也下载不了。常见原因是链接里的 xsec_token 已失效（小红书分享链接有时效），请从小红书 App 重新分享一次再试；若仍失败，导出浏览器 cookies.txt 放到下载目录 cookies.txt 后重试';
         }
         job.status = 'failed';
       }

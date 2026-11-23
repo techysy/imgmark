@@ -1507,11 +1507,15 @@ document.addEventListener('click', (e) => {
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeCtxMenu(); });
 window.addEventListener('scroll', closeCtxMenu, true);
 
-// ---------- 预览放大（点击亮/暗示例图看原尺寸；点击任意处或 Esc 关闭） ----------
+// ---------- 预览放大（点击亮/暗示例图看原尺寸；点击任意处或 Esc 关闭；
+// ---------- 下载页复用：视频预览 + 组图翻页） ----------
+// 组图/视频态：{ items:[{url,name,isVideo}], idx }；null = 单图模式（原行为）
+let lbAlbum = null;
 function openLightbox(imgEl, capEl) {
   const src = imgEl.getAttribute('src') || '';
   // 单张导出的成图走 blob: URL，其余预览是 data: URL；占位 SVG 两种都不匹配
   if (!/^(data:image\/(jpeg|png|webp|avif)|blob:)/.test(src)) return;
+  lbAlbum = null;
   $('lightbox-img').src = src;
   $('lightbox-cap').textContent = capEl.textContent;
   $('lightbox-copy').dataset.cap = capEl.textContent;
@@ -1519,10 +1523,49 @@ function openLightbox(imgEl, capEl) {
   $('lightbox-copy').classList.remove('hidden');
   $('lightbox').classList.remove('hidden');
 }
+/** 下载页：媒体预览。items=[{url,name,isVideo}]，从 idx 放起；图片/视频混排，可翻页 */
+function openLightboxMedia(items, idx) {
+  lbAlbum = { items, idx };
+  renderLightboxMedia();
+  $('lightbox').classList.remove('hidden');
+}
+function renderLightboxMedia() {
+  if (!lbAlbum) return;
+  const it = lbAlbum.items[lbAlbum.idx];
+  const img = $('lightbox-img'), vid = $('lightbox-video');
+  const multi = lbAlbum.items.length > 1;
+  $('lightbox').classList.toggle('video-mode', !!it.isVideo);
+  if (it.isVideo) {
+    img.removeAttribute('src');
+    img.classList.add('hidden');
+    vid.classList.remove('hidden');
+    if (vid.getAttribute('src') !== it.url) vid.src = it.url;
+    vid.play().catch(() => { /* 自动播放被策略拦就手动点 */ });
+  } else {
+    vid.pause(); vid.removeAttribute('src'); vid.load();
+    vid.classList.add('hidden');
+    img.classList.remove('hidden');
+    img.src = it.url;
+  }
+  $('lightbox-cap').textContent = `${it.name || ''}（${lbAlbum.idx + 1}/${lbAlbum.items.length}）`;
+  $('lightbox-prev').classList.toggle('hidden', !multi);
+  $('lightbox-next').classList.toggle('hidden', !multi);
+}
+function stepLightbox(delta) {
+  if (!lbAlbum || lbAlbum.items.length < 2) return;
+  lbAlbum.idx = (lbAlbum.idx + delta + lbAlbum.items.length) % lbAlbum.items.length;
+  renderLightboxMedia();
+}
 function closeLightbox() {
+  lbAlbum = null;
   $('lightbox').classList.add('hidden');
   $('lightbox-copy').classList.add('hidden');
   $('lightbox-img').removeAttribute('src');
+  const vid = $('lightbox-video');
+  vid.pause(); vid.removeAttribute('src'); vid.load(); // 停播停载，别在后台偷流量
+  $('lightbox-prev').classList.add('hidden');
+  $('lightbox-next').classList.add('hidden');
+  $('lightbox').classList.remove('video-mode');
 }
 $('style-preview').addEventListener('click', () => openLightbox($('style-preview'), $('preview-cap')));
 $('style-preview-auto').addEventListener('click', () => openLightbox($('style-preview-auto'), $('preview-cap-auto')));
@@ -1534,6 +1577,15 @@ $('lightbox-copy').addEventListener('click', (e) => {
   copyImageDesc(img, lightboxSay, SHARE_SHORT_EDGE);
 });
 $('lightbox').addEventListener('click', closeLightbox);
+// 组图翻页：按钮点翻（别冒泡到关灯）、← → 键翻
+$('lightbox-prev').addEventListener('click', (e) => { e.stopPropagation(); stepLightbox(-1); });
+$('lightbox-next').addEventListener('click', (e) => { e.stopPropagation(); stepLightbox(1); });
+$('lightbox-video').addEventListener('click', (e) => e.stopPropagation()); // 视频控件别误关
+document.addEventListener('keydown', (e) => {
+  if ($('lightbox').classList.contains('hidden')) return;
+  if (e.key === 'ArrowLeft') stepLightbox(-1);
+  else if (e.key === 'ArrowRight') stepLightbox(1);
+});
 // 预览图与大图都支持右键复制
 bindCtxCopy($('style-preview'), $('preview-cap'), false);
 bindCtxCopy($('style-preview-auto'), $('preview-cap-auto'), false);
@@ -1541,6 +1593,7 @@ bindCtxCopy($('lightbox-img'), $('lightbox-cap'), true);
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !$('lightbox').classList.contains('hidden')) closeLightbox();
 });
+
 
 // ---------- 选项（全局：大小基准/输出格式/质量 + 亮度自适应开关；布局参数在各分组里） ----------
 function options() {
@@ -3819,6 +3872,9 @@ function renderDlList(jobs, dir) {
     const urlLine = `<div class="dl-meta" style="margin-top:4px;word-break:break-all">${esc(j.url)}</div>`;
     const actions = [];
     if (j.status === 'done') {
+      // 快速预览：图片/视频直接弹大图/播放（组图可翻页）；纯视频文件同样支持
+      const items = dlPreviewItems(j);
+      if (items.length) actions.push(`<button type="button" class="btn tiny" data-dl-preview="${j.id}">预览</button>`);
       if (j.isDir && Array.isArray(j.files) && j.files.length) {
         // 组图：逐个下载 + 全部数量提示
         actions.push(`<span class="dl-meta">共 ${j.files.length} 个文件：</span>`);
@@ -3836,9 +3892,11 @@ function renderDlList(jobs, dir) {
     } else {
       actions.push(`<button type="button" class="btn tiny ghost" data-dl-del="${j.id}">删记录</button>`);
     }
+    const videoWarn = (j.status === 'done' && j.videoError)
+      ? `<div class="dl-meta" style="color:var(--bad)">视频部分下载失败：${esc(String(j.videoError).slice(0, 120))}（图片已保存）</div>` : '';
     return `<div class="dl-item">
       <div class="dl-item-head"><span class="dl-title">${esc(j.title || '未命名')}</span><span class="dl-meta">${statusTxt}${meta ? ' · ' + meta : ''}</span></div>
-      ${bar}${urlLine}
+      ${bar}${urlLine}${videoWarn}
       ${actions.length ? `<div class="dl-actions">${actions.join('')}</div>` : ''}
     </div>`;
   }).join('');
@@ -3852,11 +3910,44 @@ function renderDlList(jobs, dir) {
     try { await api(`/api/download/${b.dataset.dlDel}/delete`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); } catch (e) { $('dl-hint').textContent = '✗ ' + e.message; }
     pollDlJobs();
   }));
+  wrap.querySelectorAll('[data-dl-preview]').forEach((b) => b.addEventListener('click', () => {
+    const j = jobs.find((x) => x.id === b.dataset.dlPreview);
+    if (!j) return;
+    const items = dlPreviewItems(j);
+    if (items.length) openLightboxMedia(items, 0);
+  }));
   wrap.querySelectorAll('[data-dl-open]').forEach((b) => b.addEventListener('click', () => {
     const j = jobs.find((x) => x.id === b.dataset.dlOpen);
     // 打开文件所在目录（openPath 对文件会直接用默认程序打开，不是想要的）
     if (j && j.file && native) native.openPath(j.file.replace(/[\\/][^\\/]+$/, ''));
   }));
+}
+// 下载页预览：按扩展名分媒体类型（服务器只存这些，其余文件不给预览）
+const DL_IMG_RE = /\.(jpe?g|png|webp|gif|avif|bmp)$/i;
+const DL_VID_RE = /\.(mp4|mov|m4v|webm|mkv)$/i;
+function dlMediaType(name) {
+  if (DL_IMG_RE.test(name)) return 'image';
+  if (DL_VID_RE.test(name)) return 'video';
+  return null;
+}
+/** 组图任务：全部媒体文件组装成 lightbox 翻页清单；单文件任务：单项清单 */
+function dlPreviewItems(j) {
+  if (j.isDir && Array.isArray(j.files) && j.files.length) {
+    return j.files
+      .map((f) => ({ name: f.name, type: dlMediaType(f.name) }))
+      .filter((x) => x.type)
+      .map((x) => ({
+        url: apiUrl(`/api/download/${j.id}/file/${encodeURIComponent(x.name)}`),
+        name: x.name.split('/').pop(),
+        isVideo: x.type === 'video',
+      }));
+  }
+  if (!j.isDir && j.file) {
+    const type = dlMediaType(j.title || j.file);
+    if (!type) return [];
+    return [{ url: apiUrl(`/api/download/${j.id}/file`), name: j.title || 'media', isVideo: type === 'video' }];
+  }
+  return [];
 }
 async function pollDlJobs() {
   try {

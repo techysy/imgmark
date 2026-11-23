@@ -231,11 +231,22 @@ input[type="checkbox"] { accent-color: var(--pri); }
 .preview-box.own-portrait img { max-width: 80%; max-height: 70vh; }
 .preview-box.own-landscape img { max-height: 260px; }
 
-/* ---- 预览放大（lightBox：点击示例图看原尺寸） ---- */
+/* ---- 预览放大（lightBox：点击示例图看原尺寸；下载页复用：图片 + 视频都可预览） ---- */
 #lightbox { position: fixed; inset: 0; z-index: 80; background: rgba(8, 10, 14, .78);
   display: flex; flex-direction: column; align-items: center; justify-content: center; cursor: zoom-out; }
 #lightbox img { max-width: 92vw; max-height: 86vh; border-radius: 10px; box-shadow: 0 10px 44px rgba(0, 0, 0, .5); }
 #lightbox-cap { margin-top: 10px; font-size: 12px; color: #e6e6e9; }
+/* 下载页视频预览：不响应 zoom-out（会误关），宽度随内容、高度受限 */
+#lightbox video { max-width: 92vw; max-height: 86vh; border-radius: 10px; box-shadow: 0 10px 44px rgba(0, 0, 0, .5); cursor: default; background: #000; }
+#lightbox.video-mode { cursor: default; }
+/* 翻页箭头（图片组预览用）：复用选图页 cull-viewer-nav 的观感 */
+.lightbox-nav { position: fixed; top: 50%; transform: translateY(-50%); z-index: 81; width: 44px; height: 60px;
+  border: 0; background: rgba(0, 0, 0, .35); color: rgba(255, 255, 255, .75); font-size: 30px; line-height: 1;
+  cursor: pointer; display: flex; align-items: center; justify-content: center; backdrop-filter: blur(6px);
+  border-radius: 8px; transition: background .15s ease, color .15s ease; }
+.lightbox-nav.prev { left: 16px; }
+.lightbox-nav.next { right: 16px; transform: translateY(-50%) scaleX(-1); }
+.lightbox-nav:hover { background: rgba(255, 255, 255, .2); color: #fff; }
 
 /* ---- 预览图右键菜单（复制成图） ----
    桌面壳不弹 Chromium 默认菜单，普通浏览器那份菜单里也只有「复制图像地址」，

@@ -664,13 +664,13 @@
   <section class="view" id="view-download">
     <!-- 下载：粘贴视频链接（Instagram / 抖音 / YouTube 等）交服务器上的 yt-dlp 下载 -->
     <div class="card">
-      <h2>视频 / 图片下载 <small>粘贴 Instagram / 小红书 / 抖音 / YouTube 等链接：视频走 yt-dlp，图片帖走 gallery-dl</small></h2>
+      <h2>视频 / 图片下载 <small>粘贴 Instagram / 小红书 / 抖音 / YouTube 等链接：视频走 yt-dlp，小红书笔记（含相册图）走页面解析，其余图片帖走 gallery-dl</small></h2>
       <div class="row-inline">
-        <input type="text" id="dl-url" placeholder="https://www.instagram.com/reel/… 或 xiaohongshu.com/explore/…" class="path-input" style="flex:1;min-width:260px">
+        <input type="text" id="dl-url" placeholder="直接粘贴链接或整段分享文本，如「35 【骑行｜…】😆 https://xiaohongshu.com/discovery/item/…」" class="path-input" style="flex:1;min-width:260px">
         <button id="dl-start" class="btn primary">开始下载</button>
         <button id="dl-refresh" class="btn ghost">刷新</button>
       </div>
-      <div id="dl-hint" class="notes">文件保存在服务器数据目录的 downloads/ 下。Instagram 与小红书需要登录的内容（图片帖必走登录）要先配 cookies：从浏览器装「Get cookies.txt LOCALLY」类扩展导出 cookies.txt，放到下方的 cookies 路径。</div>
+      <div id="dl-hint" class="notes">可直接粘贴 App 分享出来的整段文本（自动提取其中的链接）。文件保存在服务器数据目录的 downloads/ 下。Instagram 图片帖等需要登录的内容要先配 cookies：从浏览器装「Get cookies.txt LOCALLY」类扩展导出 cookies.txt，放到下方的 cookies 路径。</div>
       <div class="row-inline" style="margin-top:2px">
         <span id="dl-cookie-state" class="dl-meta"></span>
       </div>
@@ -710,6 +710,9 @@
 <div id="lightbox" class="hidden" role="dialog" aria-modal="true">
   <button id="lightbox-copy" class="hidden" title="复制这张图到剪贴板（短边 1080，适合分享）；右键大图可选原始尺寸"><span class="pv-ic" data-ic="clipboard"></span>复制图片</button>
   <img id="lightbox-img" alt="预览大图">
+  <video id="lightbox-video" class="hidden" controls playsinline></video>
+  <button id="lightbox-prev" class="lightbox-nav prev hidden" title="上一张（←）">‹</button>
+  <button id="lightbox-next" class="lightbox-nav next hidden" title="下一张（→）">‹</button>
   <div id="lightbox-cap"></div>
 </div>
 <!-- 全局确认框(替代原生 confirm;danger 操作用红色主按钮) -->
