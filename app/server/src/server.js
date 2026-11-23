@@ -25,6 +25,7 @@ const { TrimAppClient } = require('./fnos/trimapp');
 const { createFnosRouter } = require('./fnos/routes');
 const copywriting = require('./core/copywriting');
 const culling = require('./core/culling');
+const { DownloadManager } = require('./core/downloader');
 
 const PORT = Number(process.env.PORT || 28110);
 const HOST = process.env.HOST || '127.0.0.1';
@@ -60,6 +61,9 @@ function loadConfig() {
 
 const fnos = new TrimAppClient();
 const app = express();
+
+// 视频下载：文件落在数据目录 downloads/ 下，任务记录持久化在旁边
+const downloads = new DownloadManager(path.join(DATA_DIR, 'downloads'));
 
 // fnOS 统一网关按 gatewayPrefix 带前缀转发（/app/imgmark/… 原样到达 app.sock），
 // 而应用资源都挂根路径；直连（浏览器/CLI/桌面壳访问 :端口）不带前缀。两种入口都兼容：
@@ -1577,6 +1581,40 @@ app.post('/api/copy/generate', uploadRef.array('image', 9), async (req, res) => 
 
 // ---- 选图打分（评星 + 问题标记写 XMP sidecar，Lightroom 按星筛选）----
 // 任务复用 /api/jobs/:id 轮询（job.kind='cull'）；sidecar 写在图片旁边，所以输入目录必须可写
+
+// ---- 视频下载（yt-dlp）----
+app.get('/api/download/jobs', (req, res) => {
+  res.json({ jobs: downloads.list(), dir: downloads.dir, available: !!downloads.exe });
+});
+app.post('/api/download/start', express.json(), (req, res) => {
+  try {
+    const job = downloads.start(req.body && req.body.url);
+    res.json({ job });
+  } catch (e) {
+    res.status(e.message && e.message.includes('队列已满') ? 429 : 400).json({ error: e.message });
+  }
+});
+app.post('/api/download/:id/cancel', express.json(), (req, res) => {
+  const ok = downloads.cancel(req.params.id);
+  if (!ok) return res.status(400).json({ error: '任务不存在或已结束' });
+  res.json({ ok: true });
+});
+app.post('/api/download/:id/delete', express.json(), (req, res) => {
+  try {
+    downloads.remove(req.params.id, !!(req.body && req.body.file));
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(404).json({ error: e.message });
+  }
+});
+// 下载好的文件回给浏览器保存（fnOS 网关入口下没有原生「打开文件夹」，网页直接下）
+app.get('/api/download/:id/file', (req, res) => {
+  const job = downloads.get(req.params.id);
+  if (!job || !job.file) return res.status(404).json({ error: '文件不存在' });
+  if (job.status !== 'done') return res.status(400).json({ error: '任务尚未完成' });
+  if (!fs.existsSync(job.file)) return res.status(404).json({ error: '文件已被移动或删除' });
+  res.download(job.file, job.title || path.basename(job.file));
+});
 
 // 手动快速打星：列出目录里的图片与已有 sidecar 星级，配合缩略图端点渲染网格
 app.get('/api/cull/list', async (req, res) => {

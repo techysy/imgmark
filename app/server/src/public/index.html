@@ -60,6 +60,7 @@
   <button type="button" data-view="batch">批量处理<span class="cnt hidden" id="cnt-job"></span></button>
   <button type="button" data-view="watch">文件夹监听<span class="cnt hidden" id="cnt-watch">0</span></button>
   <button type="button" data-view="copy">发布</button>
+  <button type="button" data-view="download">下载</button>
 </nav>
 
 <main>
@@ -657,6 +658,20 @@
         <span id="copy-status" class="notes" style="margin:0"></span>
       </div>
       <div id="copy-result"></div>
+    </div>
+  </section>
+
+  <section class="view" id="view-download">
+    <!-- 下载：粘贴视频链接（Instagram / 抖音 / YouTube 等）交服务器上的 yt-dlp 下载 -->
+    <div class="card">
+      <h2>视频下载 <small>粘贴 Instagram / 抖音 / YouTube 等视频链接，用服务器上的 yt-dlp 下载</small></h2>
+      <div class="row-inline">
+        <input type="text" id="dl-url" placeholder="https://www.instagram.com/reel/…" class="path-input" style="flex:1;min-width:260px">
+        <button id="dl-start" class="btn primary">开始下载</button>
+        <button id="dl-refresh" class="btn ghost">刷新</button>
+      </div>
+      <div id="dl-hint" class="notes">文件保存在服务器数据目录的 downloads/ 下；需要登录或地区受限的链接会失败并给出原因。</div>
+      <div id="dl-list" class="dl-list"></div>
     </div>
   </section>
 </main>

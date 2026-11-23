@@ -62,7 +62,7 @@ let prepareGeneration = 0;
 
 // ---------- 视图导航（CreditDaddy 模式：三个视图 DOM 常驻、只做显隐） ----------
 // 表单状态/预览/事件绑定都不随切走而销毁，切回即原样；当前视图存 localStorage
-const VIEWS = ['style', 'cull', 'batch', 'watch', 'copy'];
+const VIEWS = ['style', 'cull', 'batch', 'watch', 'copy', 'download'];
 function goView(v) {
   if (!VIEWS.includes(v)) v = 'style';
   document.querySelectorAll('#nav button').forEach((b) => b.classList.toggle('active', b.dataset.view === v));
@@ -72,6 +72,7 @@ function goView(v) {
     checkCullDirHelper();
     updateCullExportSummary();
   }
+  if (v === 'download') ensureDlPolling();
 }
 
 // ---------- 图标（Lucide 风格线性图标，与 CreditDaddy 同款，currentColor） ----------
@@ -3533,6 +3534,7 @@ function init() {
   initCopy().catch((e) => { $('copy-status').textContent = e.message; });
   bindLlmSettings();
   bindCull();
+  initDownload();
   // 桌面壳：fnOS 状态无意义，隐藏；页脚换桌面版文案
   if (native) {
     document.querySelector('header .status').classList.add('hidden');
@@ -3792,3 +3794,98 @@ function init() {
 
 init();
 window.__imgmarkState = state; // 调试句柄（module 作用域外部不可见，故显式暴露）
+
+// ---------- 下载 tab（yt-dlp） ----------
+// 切到下载页才轮询，离开页面停止；任务列表由服务端持久化，刷新即恢复
+let dlTimer = null;
+function fmtDlSize(n) {
+  if (!n && n !== 0) return '';
+  if (n >= 1024 * 1024 * 1024) return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+  if (n >= 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB';
+  return Math.max(1, Math.round(n / 1024)) + ' KB';
+}
+function renderDlList(jobs, dir) {
+  const wrap = $('dl-list');
+  if (!jobs.length) { wrap.innerHTML = '<div class="dl-empty">还没有下载记录，粘一条链接试试。</div>'; return; }
+  wrap.innerHTML = jobs.map((j) => {
+    const statusTxt = j.status === 'done' ? `<span style="color:var(--ok)">✓ 完成</span>`
+      : j.status === 'running' ? `下载中 ${j.progress || 0}%`
+      : j.status === 'queued' ? '排队中…'
+      : j.status === 'cancelled' ? '<span style="color:var(--muted)">已取消</span>'
+      : `<span style="color:var(--bad)">✗ ${esc(j.error || '失败')}</span>`;
+    const meta = [j.status === 'done' ? fmtDlSize(j.size) : '', j.createdAt ? new Date(j.createdAt).toLocaleString() : '']
+      .filter(Boolean).join(' · ');
+    const bar = (j.status === 'running') ? `<div class="progress"><div id="dl-bar-${j.id}" style="height:100%;width:${j.progress || 0}%;background:var(--pri);transition:width .3s"></div></div>` : '';
+    const urlLine = `<div class="dl-meta" style="margin-top:4px;word-break:break-all">${esc(j.url)}</div>`;
+    const actions = [];
+    if (j.status === 'done') {
+      actions.push(`<a class="btn tiny" href="${apiUrl(`/api/download/${j.id}/file`)}" download="${esc(j.title)}">保存到本机</a>`);
+      if (native) actions.push(`<button type="button" class="btn tiny" data-dl-open="${j.id}">打开文件夹</button>`);
+      actions.push(`<button type="button" class="btn tiny ghost" data-dl-del="${j.id}">删记录</button>`);
+    } else if (j.status === 'running' || j.status === 'queued') {
+      actions.push(`<button type="button" class="btn tiny ghost" data-dl-cancel="${j.id}">取消</button>`);
+    } else {
+      actions.push(`<button type="button" class="btn tiny ghost" data-dl-del="${j.id}">删记录</button>`);
+    }
+    return `<div class="dl-item">
+      <div class="dl-item-head"><span class="dl-title">${esc(j.title || '未命名')}</span><span class="dl-meta">${statusTxt}${meta ? ' · ' + meta : ''}</span></div>
+      ${bar}${urlLine}
+      ${actions.length ? `<div class="dl-actions">${actions.join('')}</div>` : ''}
+    </div>`;
+  }).join('');
+  wrap.querySelectorAll('[data-dl-cancel]').forEach((b) => b.addEventListener('click', async () => {
+    b.disabled = true;
+    try { await api(`/api/download/${b.dataset.dlCancel}/cancel`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); } catch (e) { $('dl-hint').textContent = '✗ ' + e.message; }
+    pollDlJobs();
+  }));
+  wrap.querySelectorAll('[data-dl-del]').forEach((b) => b.addEventListener('click', async () => {
+    b.disabled = true;
+    try { await api(`/api/download/${b.dataset.dlDel}/delete`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); } catch (e) { $('dl-hint').textContent = '✗ ' + e.message; }
+    pollDlJobs();
+  }));
+  wrap.querySelectorAll('[data-dl-open]').forEach((b) => b.addEventListener('click', () => {
+    const j = jobs.find((x) => x.id === b.dataset.dlOpen);
+    // 打开文件所在目录（openPath 对文件会直接用默认程序打开，不是想要的）
+    if (j && j.file && native) native.openPath(j.file.replace(/[\\/][^\\/]+$/, ''));
+  }));
+}
+async function pollDlJobs() {
+  try {
+    const d = await api('/api/download/jobs');
+    renderDlList(d.jobs || [], d.dir);
+    const active = (d.jobs || []).some((j) => j.status === 'running' || j.status === 'queued');
+    if (active && !$('view-download').classList.contains('active')) {
+      // 有任务在跑但人不在下载页：停下轮询，切回页面时 pollDlJobs 再启动
+      clearInterval(dlTimer); dlTimer = null;
+      return;
+    }
+    if (!active && dlTimer) { clearInterval(dlTimer); dlTimer = null; }
+  } catch (e) {
+    $('dl-hint').textContent = '✗ ' + e.message;
+  }
+}
+function ensureDlPolling() {
+  if (dlTimer) return;
+  pollDlJobs();
+  dlTimer = setInterval(pollDlJobs, 1000);
+}
+function initDownload() {
+  $('dl-start').addEventListener('click', async () => {
+    const url = $('dl-url').value.trim();
+    if (!url) { $('dl-hint').textContent = '请先粘贴视频链接'; return; }
+    $('dl-start').disabled = true;
+    try {
+      await api('/api/download/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) });
+      $('dl-url').value = '';
+      $('dl-hint').textContent = '已开始下载，进度见下方列表';
+      ensureDlPolling();
+    } catch (e) {
+      $('dl-hint').textContent = '✗ ' + e.message;
+    }
+    $('dl-start').disabled = false;
+  });
+  $('dl-url').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('dl-start').click(); });
+  $('dl-refresh').addEventListener('click', () => pollDlJobs());
+  // 桌面版打开文件夹需要绝对路径：服务端把 dir 一起给了，但列表项只存了文件路径，
+  // native.openPath 打开的是文件所在目录（Electron openPath 对文件也能打开所在位置）
+}
