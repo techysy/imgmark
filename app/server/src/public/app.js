@@ -1547,6 +1547,16 @@ function renderLightboxMedia() {
     img.classList.remove('hidden');
     img.src = it.url;
   }
+  // 「保存到本机」角标：仅在带下载地址的项（下载页预览）显示
+  const save = $('lightbox-save');
+  if (it.downloadUrl) {
+    save.href = it.downloadUrl;
+    save.download = it.name || '';
+    save.classList.remove('hidden');
+  } else {
+    save.removeAttribute('href');
+    save.classList.add('hidden');
+  }
   $('lightbox-cap').textContent = `${it.name || ''}（${lbAlbum.idx + 1}/${lbAlbum.items.length}）`;
   $('lightbox-prev').classList.toggle('hidden', !multi);
   $('lightbox-next').classList.toggle('hidden', !multi);
@@ -1560,6 +1570,9 @@ function closeLightbox() {
   lbAlbum = null;
   $('lightbox').classList.add('hidden');
   $('lightbox-copy').classList.add('hidden');
+  const save = $('lightbox-save');
+  save.removeAttribute('href');
+  save.classList.add('hidden');
   $('lightbox-img').removeAttribute('src');
   const vid = $('lightbox-video');
   vid.pause(); vid.removeAttribute('src'); vid.load(); // 停播停载，别在后台偷流量
@@ -1581,6 +1594,7 @@ $('lightbox').addEventListener('click', closeLightbox);
 $('lightbox-prev').addEventListener('click', (e) => { e.stopPropagation(); stepLightbox(-1); });
 $('lightbox-next').addEventListener('click', (e) => { e.stopPropagation(); stepLightbox(1); });
 $('lightbox-video').addEventListener('click', (e) => e.stopPropagation()); // 视频控件别误关
+$('lightbox-save').addEventListener('click', (e) => e.stopPropagation()); // 保存别误关弹窗
 document.addEventListener('keydown', (e) => {
   if ($('lightbox').classList.contains('hidden')) return;
   if (e.key === 'ArrowLeft') stepLightbox(-1);
@@ -3872,14 +3886,19 @@ function renderDlList(jobs, dir) {
     const urlLine = `<div class="dl-meta" style="margin-top:4px;word-break:break-all">${esc(j.url)}</div>`;
     const actions = [];
     if (j.status === 'done') {
-      // 快速预览：图片/视频直接弹大图/播放（组图可翻页）；纯视频文件同样支持
       const items = dlPreviewItems(j);
       if (items.length) actions.push(`<button type="button" class="btn tiny" data-dl-preview="${j.id}">预览</button>`);
       if (j.isDir && Array.isArray(j.files) && j.files.length) {
-        // 组图：逐个下载 + 全部数量提示
-        actions.push(`<span class="dl-meta">共 ${j.files.length} 个文件：</span>`);
+        // 组图：文件名点击 = 从这张开始弹窗预览（可翻页）；下载入口在预览弹窗与「打开文件夹」
+        actions.push(`<span class="dl-meta">共 ${j.files.length} 个文件，点文件名预览：</span>`);
         j.files.slice(0, 30).forEach((f, i) => {
-          actions.push(`<a class="btn tiny" href="${apiUrl(`/api/download/${j.id}/file/${encodeURIComponent(f.name)}`)}" download="${esc(f.name.split('/').pop())}">${i + 1}. ${esc(truncMid(f.name.split('/').pop(), 22))}</a>`);
+          const type = dlMediaType(f.name);
+          const idx = items.findIndex((x) => x.name === f.name.split('/').pop());
+          if (type && idx >= 0) {
+            actions.push(`<a class="btn tiny" href="javascript:void(0)" data-dl-preview-at="${j.id}:${idx}">${i + 1}. ${esc(truncMid(f.name.split('/').pop(), 22))}</a>`);
+          } else {
+            actions.push(`<a class="btn tiny" href="${apiUrl(`/api/download/${j.id}/file/${encodeURIComponent(f.name)}`)}" download="${esc(f.name.split('/').pop())}">${i + 1}. ${esc(truncMid(f.name.split('/').pop(), 22))}</a>`);
+          }
         });
         if (j.files.length > 30) actions.push(`<span class="dl-meta">…其余在服务器目录里</span>`);
       } else {
@@ -3916,6 +3935,14 @@ function renderDlList(jobs, dir) {
     const items = dlPreviewItems(j);
     if (items.length) openLightboxMedia(items, 0);
   }));
+  // 点单个文件名：从那张开始预览（不是下载 —— 下载入口在预览弹窗里）
+  wrap.querySelectorAll('[data-dl-preview-at]').forEach((b) => b.addEventListener('click', () => {
+    const [id, idx] = b.dataset.dlPreviewAt.split(':');
+    const j = jobs.find((x) => x.id === id);
+    if (!j) return;
+    const items = dlPreviewItems(j);
+    if (items.length) openLightboxMedia(items, +idx);
+  }));
   wrap.querySelectorAll('[data-dl-open]').forEach((b) => b.addEventListener('click', () => {
     const j = jobs.find((x) => x.id === b.dataset.dlOpen);
     // 打开文件所在目录（openPath 对文件会直接用默认程序打开，不是想要的）
@@ -3938,6 +3965,7 @@ function dlPreviewItems(j) {
       .filter((x) => x.type)
       .map((x) => ({
         url: apiUrl(`/api/download/${j.id}/file/${encodeURIComponent(x.name)}`),
+        downloadUrl: apiUrl(`/api/download/${j.id}/file/${encodeURIComponent(x.name)}`),
         name: x.name.split('/').pop(),
         isVideo: x.type === 'video',
       }));
@@ -3945,7 +3973,7 @@ function dlPreviewItems(j) {
   if (!j.isDir && j.file) {
     const type = dlMediaType(j.title || j.file);
     if (!type) return [];
-    return [{ url: apiUrl(`/api/download/${j.id}/file`), name: j.title || 'media', isVideo: type === 'video' }];
+    return [{ url: apiUrl(`/api/download/${j.id}/file`), downloadUrl: apiUrl(`/api/download/${j.id}/file`), name: j.title || 'media', isVideo: type === 'video' }];
   }
   return [];
 }

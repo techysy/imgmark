@@ -270,6 +270,12 @@ input[type="checkbox"] { accent-color: var(--pri); }
 #lightbox-copy:hover { background: rgba(16, 18, 24, .8); }
 #lightbox-copy svg { width: 12px; height: 12px; }
 #lightbox-copy .pv-ic { margin-right: 0; }
+/* 下载页预览弹窗的「保存到本机」：样式与复制角标同款，位置在其下方 */
+#lightbox-save { position: absolute; top: 46px; right: 14px; z-index: 81;
+  background: rgba(16, 18, 24, .58); border: 1px solid rgba(255, 255, 255, .18); color: #e8eaed;
+  border-radius: 13px; padding: 5px 10px; min-height: 26px; font-size: 11px; cursor: pointer;
+  display: flex; align-items: center; text-decoration: none; }
+#lightbox-save:hover { background: rgba(16, 18, 24, .8); color: #fff; }
 
 /* ---- 九宫格 ---- */
 /* 单元格尺寸由 .grid9 定义，按钮一律 100% 填满；宽度统一用 grid-template-columns 控制，
