@@ -3990,6 +3990,25 @@ function initDownload() {
     }
     $('dl-start').disabled = false;
   });
+  // 粘贴整段分享文本时，当场把输入框清成纯链接（所见即所得；服务端提交时还会再兜一次底）
+  $('dl-url').addEventListener('paste', () => {
+    setTimeout(() => {
+      const raw = $('dl-url').value;
+      const m = raw.match(/https?:\/\/[^\s"'<>【】,，。;；!！？、·…—：]+/i);
+      if (m && m[0] !== raw.trim()) {
+        let u = m[0];
+        // 右括号只在没配对时剥（维基类 URL 里括号是合法字符），与服务端 extractUrl 同逻辑
+        while (/\)$/.test(u)) {
+          const opens = (u.match(/\(/g) || []).length;
+          const closes = (u.match(/\)/g) || []).length;
+          if (closes > opens) u = u.slice(0, -1); else break;
+        }
+        u = u.replace(/[),.:;!?、。；！？…—]+$/, '');
+        $('dl-url').value = u;
+        $('dl-hint').textContent = '已从分享文本提取链接，点「开始下载」即可';
+      }
+    }, 0);
+  });
   $('dl-url').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('dl-start').click(); });
   $('dl-refresh').addEventListener('click', () => pollDlJobs());
   // 桌面版打开文件夹需要绝对路径：服务端把 dir 一起给了，但列表项只存了文件路径，
