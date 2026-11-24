@@ -3866,6 +3866,7 @@ window.__imgmarkState = state; // 调试句柄（module 作用域外部不可见
 // ---------- 下载 tab（yt-dlp） ----------
 // 切到下载页才轮询，离开页面停止；任务列表由服务端持久化，刷新即恢复
 // （dlTimer 声明在文件前部 goView 之前 —— goView 在 init 时就可能调 ensureDlPolling）
+let dlDir = null; // 下载目录（/api/download/jobs 给出），「打开下载文件夹」入口用
 function fmtDlSize(n) {
   if (!n && n !== 0) return '';
   if (n >= 1024 * 1024 * 1024) return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
@@ -3982,6 +3983,13 @@ async function pollDlJobs() {
   try {
     const d = await api('/api/download/jobs');
     renderDlList(d.jobs || [], d.dir);
+    dlDir = d.dir || null;
+    // 常驻「打开下载文件夹」入口：桌面版可开原生文件管理器；记录删除后文件仍在，从这里找
+    const dirBtn = $('dl-open-dir');
+    if (dirBtn) {
+      dirBtn.classList.toggle('hidden', !(native && dlDir));
+      dirBtn.onclick = () => { if (native && dlDir) native.openPath(dlDir); };
+    }
     // cookies 与工具可用性状态（只在首次或有变化时更新）
     const cs = $('dl-cookie-state');
     if (cs) {
