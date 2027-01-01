@@ -19,13 +19,14 @@ const { formatCameraText } = require('./core/exiftext');
 const { runBatch, isInside, normalizeSuffix, listImages } = require('./core/batch');
 const { normalizeRenameTemplate, renderRename } = require('./core/rename');
 const { parseExif } = require('./core/exif');
-const { ProcessDB } = require('./core/db');
+const { ProcessDB, writeFileAtomic } = require('./core/db');
 const { WatcherManager } = require('./core/watcher');
 const { TrimAppClient } = require('./fnos/trimapp');
 const { createFnosRouter } = require('./fnos/routes');
 const copywriting = require('./core/copywriting');
 const culling = require('./core/culling');
 const { DownloadManager } = require('./core/downloader');
+const strava = require('./core/strava');
 
 const PORT = Number(process.env.PORT || 28110);
 const HOST = process.env.HOST || '127.0.0.1';
@@ -81,13 +82,15 @@ app.use((req, res, next) => {
 // ---- 水印与任务状态 ----
 const watermarks = new Map(); // id -> {path,width,height,bgColor,notes,preview}
 const logoSets = new Map();   // setId -> { logos: [{key,path,altPath,name,width,height,monochrome,inkDark}] }（分组模式）
-const presetMaterials = new Map(); // presetId -> {time,setId}：方案落盘 logo 现场准备后的缓存（方案重存自动失效）
+const stravaTracks = new Map(); // trackId -> { id, track, createdAt }（Strava 运动轨迹缓存）
+const presetMaterials = new Map(); // presetId -> {time,setId,stravaMap?}：方案落盘 logo/轨迹现场准备后的缓存（方案重存自动失效）
 const jobs = new Map();       // id -> {status,total,done,ok,failed,current,results,error,outputDir,dirKind}
 const JOB_TTL_MS = 6 * 3600 * 1000; // 结束超过该时长的任务从内存移除，上传模式的临时结果一并删除
 const MAX_ACTIVE_PROCESS_JOBS = 2;
 let activeProcessReservations = 0;
 let activeMemoryUploadReservations = 0;
 let activeRenderReservations = 0;
+let activeCopyReservations = 0;
 
 // 本地处理数据库 + 文件夹监听（DATA_DIR 下持久化）
 const db = new ProcessDB(path.join(DATA_DIR, 'process-db.json'));
@@ -113,11 +116,11 @@ const watchers = new WatcherManager({
       const preset = loadPresets()[w.cfg.presetId];
       if (!preset) return null;
       const options = { ...preset.data.options };
-      const set = await materializePreset(w.cfg.presetId);
-      if (!set) return null;
+      const mat = await materializePreset(w.cfg.presetId);
+      if (!mat) return null;
       const wantsLogo = (preset.data.groups || []).some(groupNeedsLogoSet);
-      if (wantsLogo && !set.logos.length) return null;
-      return { groups: await resolveGroups(set, preset.data.groups, !!options.autoColor), options };
+      if (wantsLogo && !mat.logos.length) return null;
+      return { groups: await resolveGroups(mat, preset.data.groups, !!options.autoColor, mat.stravaMap || null), options };
     }
     const options = { ...(w.cfg.options || {}) };
     if (Array.isArray(w.cfg.groups) && w.cfg.groups.length) {
@@ -135,6 +138,30 @@ const watchers = new WatcherManager({
 });
 const numOr = (v, def) => { const n = Number(v); return Number.isFinite(n) ? n : def; };
 const MAX_PREPARED_TARGETS = 64;
+const MAX_STRAVA_TRACKS = 64;
+
+function ensureStravaCapacity() {
+  const referenced = new Set();
+  for (const job of jobs.values()) if (job.status === 'running' && job.trackId) referenced.add(job.trackId);
+  for (const watcher of watchers.list()) {
+    for (const g of watcher.groups || []) if (g && g.strava && g.strava.trackId) referenced.add(g.strava.trackId);
+  }
+  for (const m of presetMaterials.values()) {
+    if (m.stravaIds) for (const id of m.stravaIds) referenced.add(id);
+  }
+  while (stravaTracks.size >= MAX_STRAVA_TRACKS) {
+    const candidate = [...stravaTracks.keys()].find((id) => !referenced.has(id));
+    if (!candidate) throw httpError(429, '运动轨迹缓存已满，请删除旧监听或稍后重试');
+    stravaTracks.delete(candidate);
+  }
+}
+
+function saveStravaTrack(track, forcedId = null) {
+  ensureStravaCapacity();
+  const id = forcedId || crypto.randomUUID();
+  stravaTracks.set(id, { id, track, createdAt: Date.now() });
+  return id;
+}
 
 function discardPrepared(id) {
   const wm = watermarks.get(id);
@@ -160,8 +187,20 @@ function ensurePreparedCapacity() {
 }
 
 function gatewayUid(req) {
+  // fnOS 的用户头只在应用网关经 Unix socket 转发时可信。服务在 fnOS 上
+  // 仍可能保留回环 TCP 端口供兼容用途，但本机其他进程可以自行构造该头，
+  // 不能把它当成用户身份入口。
+  if (!isTrustedGatewayTransport(req)) return 0;
   const uid = Number(req.headers['x-trim-userid'] || 0);
   return Number.isInteger(uid) && uid > 0 ? uid : 0;
+}
+
+function isTrustedGatewayTransport(req) {
+  const socketPath = process.env.SOCKET_PATH || '';
+  if (!socketPath || !req.socket || typeof req.socket.address !== 'function') return false;
+  let address;
+  try { address = req.socket.address(); } catch { return false; }
+  return typeof address === 'string' && path.resolve(address) === path.resolve(socketPath);
 }
 
 function httpError(status, message) {
@@ -340,6 +379,59 @@ app.get('/api/fonts', async (req, res) => {
     res.json({ fonts: await listAvailableFonts(), default: DEFAULT_FONT_FAMILY });
   } catch (e) {
     res.status(500).json({ error: `字体探测失败：${e.message}` });
+  }
+});
+
+// ---- Strava 运动贴图：FIT/GPX 解析、Strava Panel 活动拉取与区间重算 ----
+const uploadTrack = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 22 * 1024 * 1024, files: 1, fields: 8, fieldSize: 256 * 1024 },
+  defParamCharset: 'utf8',
+});
+app.get('/api/strava/meta', (req, res) => res.json(strava.getStravaMeta()));
+app.post('/api/strava/parse', reserveMemoryUploadSlot, requestContentLengthLimit(32 * 1024 * 1024), uploadTrack.single('file'), (req, res) => {
+  try {
+    const f = req.file;
+    if (!f) return res.status(400).json({ error: '未收到 FIT 或 GPX 文件' });
+    const track = strava.parseTrackBuffer(f.buffer, f.originalname);
+    const trackId = saveStravaTrack(track);
+    const unit = req.body && req.body.unit === 'imperial' ? 'imperial' : 'metric';
+    const speedMode = req.body && req.body.speedMode ? req.body.speedMode : 'auto';
+    res.json(strava.summarizeTrack(track, trackId, { unit, speedMode }));
+  } catch (e) {
+    res.status(e.status || 500).json({ error: e.message });
+  }
+});
+app.post('/api/strava/panel/activities', express.json({ limit: '64kb' }), async (req, res) => {
+  try {
+    const b = req.body || {};
+    const r = await strava.fetchPanelActivities(b.baseUrl, { token: b.token, search: b.search, type: b.type, limit: b.limit });
+    res.json(r);
+  } catch (e) {
+    res.status(e.status || 500).json({ error: e.message });
+  }
+});
+app.post('/api/strava/panel/import', express.json({ limit: '64kb' }), async (req, res) => {
+  try {
+    const b = req.body || {};
+    const payload = await strava.fetchPanelActivity(b.baseUrl, b.activityId, { token: b.token });
+    const track = strava.parsePanelPayload(payload);
+    const trackId = saveStravaTrack(track);
+    res.json(strava.summarizeTrack(track, trackId, { unit: b.unit, speedMode: b.speedMode }));
+  } catch (e) {
+    res.status(e.status || 500).json({ error: e.message });
+  }
+});
+app.post('/api/strava/stats', express.json({ limit: '64kb' }), (req, res) => {
+  try {
+    const b = req.body || {};
+    const entry = b.trackId ? stravaTracks.get(b.trackId) : null;
+    if (!entry) return res.status(404).json({ error: 'Strava 轨迹不存在或服务已重启，请重新导入' });
+    res.json(strava.summarizeTrack(entry.track, entry.id, {
+      i0: b.i0, i1: b.i1, disabledCps: b.disabledCps, unit: b.unit, speedMode: b.speedMode,
+    }));
+  } catch (e) {
+    res.status(e.status || 500).json({ error: e.message });
   }
 });
 app.use('/vendor', express.static(path.join(__dirname, '..', 'node_modules', '@trimjs', 'web-app', 'dist')));
@@ -600,10 +692,10 @@ function normTextSpec(raw) {
   };
 }
 
-/** 这组会不会真的用到 logo 集：文字组（字段非法被归 null 的也算）不用，真正引用了 logo 的才算。
- *  既没文字也没 logo 的组是配置错误，应交给 normalizeGroups 报 400，别在这儿误判成「缺 logo 集」404 */
+/** 这组会不会真的用到 logo 集：文字组、Strava 组不用，真正引用了 logo 的才算。
+ *  既没文字/Strava 也没 logo 的组是配置错误，应交给 normalizeGroups 报 400，别在这儿误判成「缺 logo 集」404 */
 function groupNeedsLogoSet(g) {
-  return !normTextSpec(g && g.text) && Array.isArray(g && g.logos) && g.logos.length > 0;
+  return !normTextSpec(g && g.text) && !strava.normStravaSpec(g && g.strava) && Array.isArray(g && g.logos) && g.logos.length > 0;
 }
 
 function normGroup(g) {
@@ -612,6 +704,8 @@ function normGroup(g) {
     logos: (Array.isArray(src.logos) ? src.logos : []).map((i) => Math.floor(Number(i))),
     // 文字水印组：这组不叠 logo，改为叠「本图 EXIF」文字（相机/镜头/曝光/日期）
     text: normTextSpec(src.text),
+    // Strava 运动贴图组：由 @napi-rs/canvas 渲染透明贴图后进合成管线
+    strava: strava.normStravaSpec(src.strava),
     position: POSITIONS.has(src.position) ? src.position : 'se',
     sizePct: clampNum(numOr(src.sizePct, 20), 2, 100),
     marginPct: clampNum(numOr(src.marginPct, 3), 0, 30),
@@ -622,6 +716,7 @@ function normGroup(g) {
     opacity: clampNum(numOr(src.opacity, 80), 1, 100),
     offsetX: numOr(src.offsetX, 0),
     offsetY: numOr(src.offsetY, 0),
+    autoColor: !!src.autoColor,
   };
 }
 
@@ -633,7 +728,8 @@ function normalizeGroups(rawGroups, logoCount = null) {
     if (rawLogos.length > 8) throw badRequest(`第 ${groupIndex + 1} 组最多只能包含 8 个 logo`);
     if (Array.isArray(raw.ratios) && raw.ratios.length > 8) throw badRequest(`第 ${groupIndex + 1} 组比例数组不能超过 8 项`);
     const text = normTextSpec(raw.text);
-    if (!text && !rawLogos.length) throw badRequest(`第 ${groupIndex + 1} 组没有 logo 或有效文字字段`);
+    const stv = strava.normStravaSpec(raw.strava);
+    if (!text && !stv && !rawLogos.length) throw badRequest(`第 ${groupIndex + 1} 组没有 logo、有效文字字段或 Strava 运动配置`);
     const logos = rawLogos.map((idx) => {
       const n = idx;
       if (typeof n !== 'number' || !Number.isInteger(n) || n < 0 || (logoCount != null && n >= logoCount)) {
@@ -644,21 +740,33 @@ function normalizeGroups(rawGroups, logoCount = null) {
     const group = normGroup(raw);
     group.logos = logos;
     group.text = text;
+    group.strava = stv;
     return group;
   });
 }
 
-async function resolveGroups(set, rawGroups, autoColor) {
+async function resolveGroups(set, rawGroups, autoColor, extraStravaMap = null) {
   const defs = [];
   const groups = normalizeGroups(rawGroups, set.logos.length);
   for (const g of groups) {
+    const effAuto = !!(autoColor || g.autoColor);
     const opts = {
       position: g.position, sizePct: g.sizePct, marginPct: g.marginPct,
-      offsetX: g.offsetX, offsetY: g.offsetY, opacity: g.opacity, autoColor,
+      offsetX: g.offsetX, offsetY: g.offsetY, opacity: g.opacity, autoColor: effAuto,
     };
     // 文字组不引用 logo，也就不需要 logo 集 —— 每张图的文字在合成时按该图 EXIF 现场渲染
     if (g.text) {
       defs.push({ textSpec: g.text, options: opts });
+      continue;
+    }
+    // Strava 运动组：由运动轨迹与样式渲染为透明 PNG，之后与 logo 走同一条合成与亮度自适应管线
+    if (g.strava) {
+      const track = (g.strava.stravaFile && extraStravaMap && extraStravaMap.get(g.strava.stravaFile))
+        || (g.strava.trackId && stravaTracks.get(g.strava.trackId)?.track)
+        || null;
+      if (!track) throw httpError(404, 'Strava 运动轨迹不存在或服务已重启，请重新导入');
+      const { wmBuffer, wmAltBuffer } = await strava.renderStravaWatermark(track, g.strava, { autoColor: effAuto });
+      if (wmBuffer) defs.push({ wmBuffer, wmAltBuffer, options: opts });
       continue;
     }
     // 分组配置是调用方给的，出错属于请求问题而非服务故障 → 标 400（见 process 路由的 catch）
@@ -666,7 +774,7 @@ async function resolveGroups(set, rawGroups, autoColor) {
     const picked = g.logos.map((i) => set.logos[i]);
     if (!picked.length) throw badRequest('分组引用了不存在的 logo');
     const baseList = picked.map((l) => ({ buffer: fs.readFileSync(l.path), width: l.width, height: l.height }));
-    const useAlt = autoColor && picked.every((l) => l.altPath);
+    const useAlt = effAuto && picked.every((l) => l.altPath);
     const altList = useAlt ? picked.map((l) => ({ buffer: fs.readFileSync(l.altPath), width: l.width, height: l.height })) : null;
     defs.push({
       wmBuffer: (await buildGroupWatermark(baseList, g)).buffer,
@@ -754,8 +862,8 @@ app.post('/api/preview', express.json(), async (req, res) => {
         return previewDataUrl(composed);
       };
       const preview = await toPreviewG('light');
-      // 文字组也能自动换色（composeGroups 里现场渲染反色变体），所以一并出暗底预览
-      const previewAuto = auto && groupDefs.some((g) => g.wmAltBuffer || g.textSpec) ? await toPreviewG('dark') : null;
+      // 文字组与 Strava 组也能自动换色，所以一并出暗底预览
+      const previewAuto = groupDefs.some((g) => g.options?.autoColor && (g.wmAltBuffer || g.textSpec)) ? await toPreviewG('dark') : null;
       return res.json({ preview, previewAuto });
     }
     const wm = watermarks.get(body.watermarkId);
@@ -794,6 +902,20 @@ function reserveRenderSlot(req, res, next) {
     if (released) return;
     released = true;
     activeRenderReservations = Math.max(0, activeRenderReservations - 1);
+  };
+  res.once('finish', release);
+  res.once('close', release);
+  next();
+}
+
+function reserveCopySlot(req, res, next) {
+  if (activeCopyReservations >= 2) return res.status(429).json({ error: '文案生成繁忙，请稍后重试' });
+  activeCopyReservations++;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    activeCopyReservations = Math.max(0, activeCopyReservations - 1);
   };
   res.once('finish', release);
   res.once('close', release);
@@ -881,7 +1003,19 @@ async function materializePreset(presetId) {
   const preset = loadPresets()[presetId];
   if (!preset) return null;
   const cached = presetMaterials.get(presetId);
-  if (cached && cached.time === preset.time) return logoSets.get(cached.setId) || null;
+  if (cached && cached.time === preset.time) {
+    const set = logoSets.get(cached.setId);
+    if (set) {
+      const stravaMap = new Map();
+      let ok = true;
+      for (const [sf, tid] of cached.stravaEntries || []) {
+        const trk = stravaTracks.get(tid);
+        if (!trk) { ok = false; break; }
+        stravaMap.set(sf, trk.track);
+      }
+      if (ok) return { logos: set.logos, stravaMap, stravaEntries: cached.stravaEntries || [] };
+    }
+  }
   const entries = [];
   for (const f of preset.files || []) {
     const full = path.join(PRESET_DIR, presetId, f.file);
@@ -899,10 +1033,23 @@ async function materializePreset(presetId) {
     entries.push({ key, name: f.name, path: logoPath, altPath, width: p.width, height: p.height,
       monochrome: ink.monochrome, inkDark: ink.dark });
   }
+  const stravaMap = new Map();
+  const stravaEntries = [];
+  const stravaFiles = [...new Set(((preset.data && preset.data.groups) || [])
+    .map((g) => g && g.strava && g.strava.stravaFile).filter(Boolean))];
+  for (const sf of stravaFiles) {
+    const full = path.join(PRESET_DIR, presetId, sf);
+    if (!fs.existsSync(full)) return null;
+    let track;
+    try { track = JSON.parse(fs.readFileSync(full, 'utf8')); } catch { return null; }
+    const tid = saveStravaTrack(track);
+    stravaMap.set(sf, track);
+    stravaEntries.push([sf, tid]);
+  }
   const setId = crypto.randomUUID();
   logoSets.set(setId, { logos: entries });
-  presetMaterials.set(presetId, { time: preset.time, setId });
-  return logoSets.get(setId);
+  presetMaterials.set(presetId, { time: preset.time, setId, stravaEntries, stravaIds: stravaEntries.map(([, tid]) => tid) });
+  return { logos: entries, stravaMap, stravaEntries };
 }
 
 // 方案摘要：从已存 options/groups 推导出人类可读的关键参数，供前端下拉与详情卡片展示
@@ -929,10 +1076,18 @@ function presetSummary(p) {
   const tags = [];
   const logoCount = groups.reduce((n, g) => n + ((g && Array.isArray(g.logos)) ? g.logos.length : 0), 0);
   const textGroups = groups.filter((g) => normTextSpec(g && g.text)).length;
-  // 相机参数水印是这一版的新能力，摘要里单独提一句，否则「1 组 · 0 logo」看着像配错了
+  const stravaGroups = groups.filter((g) => g && g.strava && g.strava.enabled !== false);
+  // 相机参数水印与 Strava 运动在摘要里单独提一句，否则「1 组 · 0 logo」看着像配错了
   const groupLabel = `${groups.length} 组${logoCount ? ` · ${logoCount} logo` : ''}`
-    + (textGroups ? ` · ${textGroups} 组相机参数` : '');
+    + (textGroups ? ` · ${textGroups} 组相机参数` : '')
+    + (stravaGroups.length ? ` · ${stravaGroups.length} 组 Strava 运动` : '');
   tags.push({ k: 'groups', label: groupLabel });
+  for (const sg of stravaGroups) {
+    const pMeta = strava.getStravaMeta().presets.find((x) => x.id === sg.strava.preset);
+    const title = sg.strava.sourceMeta?.title || sg.strava.title || '';
+    const dist = sg.strava.sourceMeta?.distanceKm != null ? ` ${sg.strava.sourceMeta.distanceKm}km` : '';
+    tags.push({ k: 'strava', label: `${pMeta ? pMeta.zh : 'Strava'}${title ? ` · ${title}` : ''}${dist}` });
+  }
   // 比例标签（4:5）单独看只有数字，跟旁边的「4 组 · 2 logo」混在一起认不出是裁剪，
   // 故这里在标签前补一个「裁剪」词：4:5 + 「裁剪」→「裁剪 4:5」。
   // 横竖分开设置时两个比例各出一个标签，靠「横向 / 竖向」区分。
@@ -1002,7 +1157,7 @@ app.post('/api/presets', reserveMemoryUploadSlot, requestContentLengthLimit(128 
     } catch (e) {
       return res.status(e.status || 400).json({ error: e.message });
     }
-    const needsLogo = groups.some((g) => !g.text);
+    const needsLogo = groups.some((g) => !g.text && !g.strava);
     if (needsLogo && !logos.length) return res.status(400).json({ error: '方案缺少 logo 文件' });
     const map = loadPresets();
     // 同名覆盖：复用原 id 与目录（先清旧文件），列表位置按保存时间刷新
@@ -1010,6 +1165,32 @@ app.post('/api/presets', reserveMemoryUploadSlot, requestContentLengthLimit(128 
       (!fnos.isAvailable() || p.ownerUid === presetOwnerUid));
     const id = entry ? entry[0] : crypto.randomUUID();
     const dir = path.join(PRESET_DIR, id);
+    // 先把 Strava 轨迹对象准备好（必须在 rmSync 之前，避免覆盖保存时读不到旧盘上的轨迹）
+    const stravaPayloads = [];
+    for (let gi = 0; gi < groups.length; gi++) {
+      const g = groups[gi];
+      if (!g.strava) continue;
+      let trk = g.strava.trackId ? stravaTracks.get(g.strava.trackId)?.track : null;
+      if (!trk && g.strava.stravaFile) {
+        const prevFile = path.join(dir, g.strava.stravaFile);
+        if (fs.existsSync(prevFile)) {
+          try { trk = JSON.parse(fs.readFileSync(prevFile, 'utf8')); } catch { trk = null; }
+        }
+      }
+      if (!trk) return res.status(404).json({ error: 'Strava 运动轨迹不存在或已过期，请重新导入后再保存方案' });
+      const sf = `strava-track-${gi}.json`;
+      g.strava.stravaFile = sf;
+      if (!g.strava.sourceMeta) {
+        const st = strava.computeTrackStats(trk, g.strava.i0, g.strava.i1, g.strava.disabledCps);
+        g.strava.sourceMeta = {
+          kind: trk.kind,
+          name: trk.name,
+          title: trk.title,
+          distanceKm: st ? Math.round(st.distanceKm * 100) / 100 : null,
+        };
+      }
+      stravaPayloads.push({ file: sf, track: trk });
+    }
     fs.rmSync(dir, { recursive: true, force: true });
     fs.mkdirSync(dir, { recursive: true });
     const files = [];
@@ -1017,6 +1198,9 @@ app.post('/api/presets', reserveMemoryUploadSlot, requestContentLengthLimit(128 
       const stored = `${i}${extOf(logos[i].originalname) || '.bin'}`;
       fs.writeFileSync(path.join(dir, stored), logos[i].buffer);
       files.push({ name: logos[i].originalname, file: stored });
+    }
+    for (const sp of stravaPayloads) {
+      fs.writeFileSync(path.join(dir, sp.file), JSON.stringify(sp.track));
     }
     map[id] = { name, time: Date.now(), ownerUid: presetOwnerUid, data: { groups, options }, files };
     savePresets(map);
@@ -1038,6 +1222,37 @@ app.get('/api/presets/:id/file/:idx', (req, res) => {
   res.sendFile(full); // 下载名由前端 fetch 后自行构造 File，这里不强制 attachment
 });
 
+app.post('/api/presets/:id/strava', express.json({ limit: '32kb' }), async (req, res) => {
+  try {
+    const p = loadPresets()[req.params.id];
+    if (fnos.isAvailable() && (!gatewayUid(req) || !p || (p.ownerUid != null && p.ownerUid !== gatewayUid(req)))) {
+      return res.status(404).json({ error: '方案不存在' });
+    }
+    if (!p) return res.status(404).json({ error: '方案不存在' });
+    const mat = await materializePreset(req.params.id);
+    if (!mat) return res.status(404).json({ error: '方案轨迹文件已丢失，请重新导入' });
+    const tracks = [];
+    for (const g of (p.data && p.data.groups) || []) {
+      if (!g || !g.strava) continue;
+      const sf = g.strava.stravaFile;
+      const hit = (mat.stravaEntries || []).find(([file]) => file === sf);
+      const track = hit ? mat.stravaMap.get(sf) : null;
+      if (!hit || !track) continue;
+      tracks.push({
+        stravaFile: sf,
+        trackId: hit[1],
+        summary: strava.summarizeTrack(track, hit[1], {
+          i0: g.strava.i0, i1: g.strava.i1, disabledCps: g.strava.disabledCps,
+          unit: g.strava.unit, speedMode: g.strava.speedMode,
+        }),
+      });
+    }
+    res.json({ tracks });
+  } catch (e) {
+    res.status(e.status || 500).json({ error: e.message });
+  }
+});
+
 app.delete('/api/presets/:id', (req, res) => {
   const map = loadPresets();
   if (!map[req.params.id]) return res.status(404).json({ error: '方案不存在' });
@@ -1045,6 +1260,7 @@ app.delete('/api/presets/:id', (req, res) => {
     return res.status(404).json({ error: '方案不存在' });
   }
   delete map[req.params.id];
+  presetMaterials.delete(req.params.id);
   savePresets(map);
   fs.rmSync(path.join(PRESET_DIR, req.params.id), { recursive: true, force: true });
   res.json({ ok: true });
@@ -1248,9 +1464,13 @@ app.post('/api/process', reserveProcessSlot, requestContentLengthLimit(256 * 102
       return res.status(400).json({ error: '没有可处理的图片文件' });
     }
 
+    const firstStravaTrackId = Array.isArray(payload.groups)
+      ? ((payload.groups.find((g) => g && g.strava && g.strava.trackId) || {}).strava || {}).trackId || null
+      : null;
     const job = {
       id: jobId, status: 'running', mode, dirKind, inputDir, outputDir, overwrite,
       ownerUid: fnosUid || null, watermarkId: payload.watermarkId || null,
+      trackId: firstStravaTrackId,
       total: 0, done: 0, ok: 0, failed: 0, current: null, results: [], error: null,
       startedAt: Date.now(),
     };
@@ -1368,13 +1588,17 @@ app.post('/api/watchers', express.json(), async (req, res) => {
       // 监听的目标可能压根不是 logo：纯文字组（只写相机参数）不需要水印集，
       // 纯边框（options.frame）更是什么都不叠 —— 这两类都得放行，否则
       // 「只写参数 / 只加边框」在批量能跑、在监听里却被拒，行为割裂。
-      const wantsLogo = Array.isArray(groups) && groups.some((g) =>
-        !normTextSpec(g && g.text) && Array.isArray(g && g.logos) && g.logos.length > 0);
+      const wantsLogo = Array.isArray(groups) && groups.some(groupNeedsLogoSet);
       const logoSet = watermarkId ? logoSets.get(watermarkId) : null;
       if (wantsLogo && !logoSet) return res.status(404).json({ error: '水印不存在或服务已重启，请先在页面重新准备' });
       wGroups = Array.isArray(groups) ? normalizeGroups(groups, logoSet?.logos.length ?? null) : [];
+      for (const g of wGroups) {
+        if (g.strava && (!g.strava.trackId || !stravaTracks.get(g.strava.trackId))) {
+          return res.status(404).json({ error: 'Strava 运动轨迹不存在或服务已重启，请重新导入' });
+        }
+      }
       normalizedOptions = parseOptions(options);
-      const usesLogoGroup = wGroups.some((g) => !g.text);
+      const usesLogoGroup = wGroups.some((g) => !g.text && !g.strava);
       const frameOnly = !wGroups.length && !!normalizedOptions.frame;
       const hasTarget = frameOnly ||
         (wGroups.length > 0 && !usesLogoGroup) ||
@@ -1543,7 +1767,7 @@ app.delete('/api/copy/refs/:id', (req, res) => {
   } catch (e) { sendCopyError(res, e); }
 });
 
-app.post('/api/copy/generate', uploadRef.array('image', 9), async (req, res) => {
+app.post('/api/copy/generate', reserveCopySlot, uploadRef.array('image', 9), async (req, res) => {
   try {
     const uid = copyUid(req);
     if (!req.files || !req.files.length) return res.status(400).json({ error: '缺少待发布图片' });
@@ -1583,24 +1807,46 @@ app.post('/api/copy/generate', uploadRef.array('image', 9), async (req, res) => 
 // 任务复用 /api/jobs/:id 轮询（job.kind='cull'）；sidecar 写在图片旁边，所以输入目录必须可写
 
 // ---- 视频下载（yt-dlp）----
+function downloadUid(req) {
+  if (!fnos.isAvailable()) return null;
+  const uid = gatewayUid(req);
+  if (!uid) throw httpError(403, '请求缺少 fnOS 网关注入的用户身份');
+  return uid;
+}
+function downloadVisible(job, uid) {
+  return !fnos.isAvailable() || (!!job && job.ownerUid === uid);
+}
 app.get('/api/download/jobs', (req, res) => {
-  res.json({ jobs: downloads.list(), dir: downloads.dir, available: !!downloads.exe, galleryDl: !!downloads.gdlExe, hasCookies: !!downloads.cookies });
+  try {
+    const uid = downloadUid(req);
+    const jobs = downloads.list(uid); // uid 为 null（本地模式）不过滤；fnOS 只列当前用户自己的记录
+    res.json({ jobs, dir: downloads.dir, available: !!downloads.exe, galleryDl: !!downloads.gdlExe, hasCookies: !!downloads.cookies });
+  } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
 });
 app.post('/api/download/start', express.json(), (req, res) => {
   try {
-    const job = downloads.start(req.body && req.body.url);
+    const uid = downloadUid(req);
+    const job = downloads.start(req.body && req.body.url, uid);
     res.json({ job });
   } catch (e) {
     res.status(e.message && e.message.includes('队列已满') ? 429 : 400).json({ error: e.message });
   }
 });
 app.post('/api/download/:id/cancel', express.json(), (req, res) => {
-  const ok = downloads.cancel(req.params.id);
-  if (!ok) return res.status(400).json({ error: '任务不存在或已结束' });
-  res.json({ ok: true });
+  try {
+    const uid = downloadUid(req);
+    const job = downloads.get(req.params.id);
+    if (!downloadVisible(job, uid)) return res.status(404).json({ error: '任务不存在' });
+    const ok = downloads.cancel(req.params.id);
+    if (!ok) return res.status(400).json({ error: '任务不存在或已结束' });
+    res.json({ ok: true });
+  } catch (e) { return res.status(e.status || 500).json({ error: e.message }); }
 });
 app.post('/api/download/:id/delete', express.json(), (req, res) => {
   try {
+    const uid = downloadUid(req);
+    const job = downloads.get(req.params.id);
+    if (!downloadVisible(job, uid)) return res.status(404).json({ error: '任务不存在' });
     downloads.remove(req.params.id, !!(req.body && req.body.file));
     res.json({ ok: true });
   } catch (e) {
@@ -1609,7 +1855,10 @@ app.post('/api/download/:id/delete', express.json(), (req, res) => {
 });
 // 下载好的文件回给浏览器保存（fnOS 网关入口下没有原生「打开文件夹」，网页直接下）
 app.get('/api/download/:id/file', (req, res) => {
+  let uid;
+  try { uid = downloadUid(req); } catch (e) { return res.status(e.status || 500).json({ error: e.message }); }
   const job = downloads.get(req.params.id);
+  if (!downloadVisible(job, uid)) return res.status(404).json({ error: '文件不存在' });
   if (!job || !job.file) return res.status(404).json({ error: '文件不存在' });
   if (job.status !== 'done') return res.status(400).json({ error: '任务尚未完成' });
   if (!fs.existsSync(job.file)) return res.status(404).json({ error: '文件已被移动或删除' });
@@ -1618,7 +1867,10 @@ app.get('/api/download/:id/file', (req, res) => {
 });
 // 组图目录里的单个文件（name 是相对 job.file 的路径，防目录穿越）
 app.get('/api/download/:id/file/:name', (req, res) => {
+  let uid;
+  try { uid = downloadUid(req); } catch (e) { return res.status(e.status || 500).json({ error: e.message }); }
   const job = downloads.get(req.params.id);
+  if (!downloadVisible(job, uid)) return res.status(404).json({ error: '文件不存在' });
   if (!job || !job.file || !job.isDir) return res.status(404).json({ error: '文件不存在' });
   const rel = String(req.params.name || '');
   const full = path.resolve(job.file, rel);

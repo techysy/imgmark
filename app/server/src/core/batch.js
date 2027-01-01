@@ -6,6 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 const sharp = require('sharp');
+const crypto = require('crypto');
 const { composeWatermark, composeGroups, applyResize, IMAGE_EXTS, extOf } = require('./watermark');
 const { ProcessDB } = require('./db');
 const { parseExif } = require('./exif');
@@ -99,6 +100,36 @@ async function assertOutputTarget(target, outputDir) {
     if (st.isSymbolicLink()) throw new Error('输出目标不能是符号链接');
   } catch (e) {
     if (e.code !== 'ENOENT') throw e;
+  }
+}
+
+/** 写临时文件后原子替换，避免服务被终止时留下半张输出图。
+ *  非 overwrite 模式：目标不存在时用 link 落盘（绝不覆盖并发写入的新文件）；
+ *  目标已存在（同一输出目录再跑一遍批量的常态）时与旧行为一致 —— 原子替换它。 */
+async function writeOutputAtomic(target, buffer, { overwrite = false } = {}) {
+  const tmp = `${target}.imgmark-${process.pid}-${crypto.randomBytes(6).toString('hex')}.tmp`;
+  try {
+    await fs.promises.writeFile(tmp, buffer);
+    if (!overwrite) {
+      try {
+        await fs.promises.link(tmp, target);
+        await fs.promises.unlink(tmp);
+        return;
+      } catch (e) {
+        if (e.code !== 'EEXIST') throw e;
+        // 目标已存在 → 走下面的 rename 原子替换
+      }
+    }
+    try {
+      await fs.promises.rename(tmp, target);
+    } catch (e) {
+      // 个别平台/文件被占用时 rename 覆盖不了：退回到先删后重命名（覆盖模式明确允许替换目标）
+      if (e.code !== 'EEXIST' && e.code !== 'EPERM' && e.code !== 'ENOTEMPTY') throw e;
+      await fs.promises.rm(target, { force: true });
+      await fs.promises.rename(tmp, target);
+    }
+  } finally {
+    await fs.promises.rm(tmp, { force: true }).catch(() => {});
   }
 }
 

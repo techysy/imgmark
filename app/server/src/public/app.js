@@ -24,16 +24,16 @@ const state = {
   // 裁剪（每个 logo 各自一份裁剪框）
   crops: [],
   editingIdx: 0,
-  // 水印类型：logo / 文字·画框 两个标签页二选一（文字页内含 浮动文字 / 条幅 / 白框 / 装裱 四种样式）
-  layers: { logo: true, text: false },
+  // 水印类型：logo / 文字·画框 / Strava 运动 三个标签页三选一
+  layers: { logo: true, text: false, strava: false },
   layerNoteExtra: '', // 恢复混合方案时的临时提醒，手动切页后清掉
 };
-// 两类水印是二选一的标签页，不是两个可叠加的开关：一次只跑一类，配置区也只显示一类
-// （引擎仍支持任意组合，但页面上不再提供组合入口 —— 组合要配两套参数，用起来比切换麻烦）
-const LAYERS = ['logo', 'text'];
+// 三类水印是三选一的标签页：一次只跑一类，配置区也只显示一类
+const LAYERS = ['logo', 'text', 'strava'];
 const LAYER_NOTE = {
   logo: '上传 logo 后按分组布局叠到画面上；支持多 logo、九宫格定位、平铺与亮度自适应换色',
   text: '把每张照片自己的 EXIF 渲成文字：浮在画面上，或写进条幅 / 白框 / 装裱的留白里',
+  strava: '上传 FIT / GPX 或连接 Strava Panel 拉取最近活动，生成运动轨迹与数据透明贴图叠到照片上',
 };
 function layerNote() {
   const active = LAYERS.find((k) => state.layers[k]) || 'logo';
@@ -428,7 +428,7 @@ function renderPresetMenu() {
           <span class="pt-item-time">${new Date(p.time).toLocaleString()}</span>
         </div>
         <div class="pt-item-tags">${presetTagsHtml(p)}</div>
-        <div class="pt-item-files muted">${p.files.length} 个 logo：${esc(p.files.map((f) => f.name).join('、').slice(0, 60))}${p.files.map((f) => f.name).join('、').length > 60 ? '…' : ''}</div>
+        ${p.files.length ? `<div class="pt-item-files muted">${p.files.length} 个 logo：${esc(p.files.map((f) => f.name).join('、').slice(0, 60))}${p.files.map((f) => f.name).join('、').length > 60 ? '…' : ''}</div>` : ''}
       </button>`).join('');
     menu.querySelectorAll('.pt-item').forEach((el) => el.addEventListener('click', () => {
       const id = el.dataset.id;
@@ -456,7 +456,7 @@ function renderPresetDetail() {
       <span class="muted">${new Date(p.time).toLocaleString()}</span>
     </div>
     <div class="pd-tags">${presetTagsHtml(p)}</div>
-    <div class="pd-files muted">logo 文件（${p.files.length}）：${esc(p.files.map((f) => f.name).join('、'))}</div>
+    ${p.files.length ? `<div class="pd-files muted">logo 文件（${p.files.length}）：${esc(p.files.map((f) => f.name).join('、'))}</div>` : ''}
     <div class="pd-actions">
       <button class="btn tiny" id="preset-reload">重新加载</button>
       <button class="btn tiny ghost" id="preset-use-name">用此名称覆盖保存</button>
@@ -489,8 +489,8 @@ async function savePreset() {
   if (!name) { hint.textContent = '先填方案名称'; return; }
   const groups = groupsForPayload();
   const frame = frameDef();
-  // 只开相机参数、没有 logo 也能存：那套方案里就只有文字水印这一组；纯边框同理
-  const hasLogoGroup = groups.some((g) => !g.text);
+  // 只开相机参数、Strava 运动或纯边框时不需要 logo 原文件
+  const hasLogoGroup = groups.some((g) => !g.text && !g.strava);
   if (!groups.length && !frame) { hint.textContent = '当前没有可保存的配置（先配置任一水印样式）'; return; }
   if (hasLogoGroup && (!state.logoSet || !state.wmFiles.length)) {
     hint.textContent = '缺少 logo 原文件，无法保存'; return;
@@ -544,10 +544,24 @@ async function applyPreset(id) {
     hint.textContent = '✗ ' + e.message;
     return;
   }
-  // 纯相机参数方案没有 logo：不走 prepare 流程，直接套用分组与选项
+  const hasStrava = ((meta.data && meta.data.groups) || []).some(isStravaGroup);
+  // 恢复方案内落盘的 Strava 轨迹（不依赖文件重新上传）
+  let restoredStravaTracks = [];
+  if (hasStrava) {
+    try {
+      const sr = await api(`/api/presets/${encodeURIComponent(id)}/strava`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+      });
+      restoredStravaTracks = Array.isArray(sr.tracks) ? sr.tracks : [];
+    } catch (e) {
+      hint.textContent = '✗ ' + e.message;
+      return;
+    }
+  }
+  // 纯相机参数 / Strava 运动方案没有 logo：不走 prepare 流程，直接套用分组与选项
   if (!files.length) {
     onWmFiles([]);
-    applyPresetData(meta);
+    applyPresetData(meta, restoredStravaTracks);
     hint.textContent = `已恢复 ✓ ${meta.summary ? meta.summary.text : ''}`;
     return;
   }
@@ -558,7 +572,7 @@ async function applyPreset(id) {
     if (++tries > 40) { clearInterval(timer); hint.textContent = '✗ 恢复超时：logo 准备未完成，请重试'; return; }
     if (!state.watermarkId || !state.logoSet) return;
     clearInterval(timer);
-    applyPresetData(meta);
+    applyPresetData(meta, restoredStravaTracks);
   }, 250);
 }
 
@@ -566,33 +580,39 @@ async function applyPreset(id) {
 function isTextGroup(g) {
   return !!(g && g.text && g.text.enabled !== false && Array.isArray(g.text.fields) && g.text.fields.length);
 }
+function isStravaGroup(g) {
+  return !!(g && g.strava && g.strava.enabled !== false);
+}
 
-/** 把方案里的分组与选项套用到界面（logo 已就绪时调用；无 logo 的纯相机参数方案也走这里） */
-function applyPresetData(meta) {
+/** 把方案里的分组与选项套用到界面（logo 已就绪时调用；无 logo 的纯相机参数/Strava 方案也走这里） */
+function applyPresetData(meta, restoredStravaTracks = []) {
   const hint = $('preset-hint');
   const logoCount = state.logoSet ? state.logoSet.logos.length : 0;
   const restored = JSON.parse(JSON.stringify(meta.data.groups || []));
-  // 相机参数那一组没有 logos，会被下面的 logo 过滤丢掉 —— 先摘出来单独还原到 UI
+  // 相机参数与 Strava 组没有 logos，会被下面的 logo 过滤丢掉 —— 先摘出来单独还原到 UI
   const textGroup = restored.find((g) => isTextGroup(g)) || null;
-  // 标签页按方案内容选：有 logo 就先落在 Logo 页，纯文字方案落在文字页
+  const stravaGroup = restored.find((g) => isStravaGroup(g)) || null;
+  // 标签页按方案内容选：有 logo 落 Logo，有 Strava 落 Strava，其余落文字/画框
   const savedOpts = meta.data.options || {};
   const hasFrame = !!(savedOpts.frame && savedOpts.frame.style);
   const hasText = restored.some(isTextGroup);
-  const hasLogoGroups = restored.some((g) => !isTextGroup(g));
-  if (hasLogoGroups || hasText || hasFrame) {
-    // 早期版本支持任意组合，方案里可能两类都有。数据照旧全量回填，但标签页只能停在
-    // 一类上（有 logo 就先给 Logo），并在说明行里讲清另一半没在跑，免得以为丢了配置
-    const showLogo = hasLogoGroups || !(hasText || hasFrame);
-    state.layers = { logo: showLogo, text: !showLogo };
-    state.layerNoteExtra = (hasLogoGroups && (hasText || hasFrame))
-      ? '　｜　该方案同时含 Logo 水印与文字/画框，现按标签页二选一只应用当前这一类；切到另一页可配置另一半'
+  const hasStrava = !!stravaGroup;
+  const hasLogoGroups = restored.some((g) => !isTextGroup(g) && !isStravaGroup(g));
+  if (hasLogoGroups || hasText || hasFrame || hasStrava) {
+    const showLogo = hasLogoGroups || !(hasText || hasFrame || hasStrava);
+    const showStrava = !showLogo && hasStrava;
+    const showText = !showLogo && !showStrava;
+    state.layers = { logo: showLogo, text: showText, strava: showStrava };
+    state.layerNoteExtra = (hasLogoGroups && (hasText || hasFrame || hasStrava))
+      ? '　｜　该方案同时含多类水印，现按标签页单选应用当前这一类；切换标签页可配置另一半'
       : '';
     localStorage.setItem('imgmark_layers', JSON.stringify(state.layers));
     applyLayers();
   }
   applyExifGroup(textGroup);
+  applyStravaGroup(stravaGroup, restoredStravaTracks);
   state.groups = restored
-    .filter((g) => !isTextGroup(g))
+    .filter((g) => !isTextGroup(g) && !isStravaGroup(g))
     .map((g) => ({ ...g, logos: (g.logos || []).filter((i) => i < logoCount) }))
     .filter((g) => g.logos.length);
   if (!state.groups.length && logoCount) state.groups = [defaultGroup(state.logoSet.logos.map((_, i) => i))];
@@ -1001,12 +1021,18 @@ function exifGroupDef() {
   return textSpecDef();
 }
 
-/** 组装 payload 的 groups：按当前标签页二选一，logo 分组或相机参数组 */
+/** 组装 payload 的 groups：按当前标签页三选一，logo 分组 / 相机参数组 / Strava 运动组 */
 function groupsForPayload() {
-  const list = state.layers.logo ? state.groups.map((g) => ({ ...g })) : [];
-  const eg = exifGroupDef();
-  if (eg) list.push(eg);
-  return list;
+  if (state.layers.logo) return state.groups.map((g) => ({ ...g }));
+  if (state.layers.text) {
+    const eg = exifGroupDef();
+    return eg ? [eg] : [];
+  }
+  if (state.layers.strava) {
+    const sg = stravaGroupDef();
+    return sg ? [sg] : [];
+  }
+  return [];
 }
 
 /** 方案恢复：把存下来的相机参数组回填到 UI（传 null 表示这套方案没开这项） */
@@ -1084,6 +1110,580 @@ function bindExifUI() {
   renderExifPos();
   updateExifUI();
   updateFrameUI();
+}
+
+// ---------- Strava 运动水印 ----------
+const STRAVA_DEFAULT_METRICS = ['distance', 'speedOrPace', 'time', 'elevGain', 'avgPower', 'avgHr'];
+const stravaUI = {
+  meta: null,
+  trackId: null,
+  summary: null,
+  activities: [],
+  panelOpen: false,
+  preset: 'classic',
+  brandStyle: 'strava-orange',
+  font: 'sans',
+  routeColor: '#fc4c02',
+  textTheme: 'light',
+  aspect: 'auto',
+  scale: 2,
+  lineWidth: 7,
+  unit: 'metric',
+  speedMode: 'auto',
+  showRoute: true,
+  showStart: true,
+  showEnd: true,
+  showDate: false,
+  showCps: true,
+  title: null,
+  metrics: STRAVA_DEFAULT_METRICS.slice(),
+  i0: 0,
+  i1: 0,
+  pos: 'se',
+  sizePct: 32,
+  marginPct: 3,
+  opacity: 95,
+  autoColor: false,
+  routeScale: 1,
+  textScale: 1,
+};
+
+function fmtStravaDur(sec) {
+  if (sec == null || !Number.isFinite(sec)) return '--';
+  const s = Math.max(0, Math.round(sec));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  if (h > 0) return `${h}h${String(m).padStart(2, '0')}m`;
+  if (m > 0) return `${m}m${String(r).padStart(2, '0')}s`;
+  return `${r}s`;
+}
+
+function renderStravaPos() {
+  const box = $('strava-pos');
+  if (!box) return;
+  const cur = stravaUI.pos || 'se';
+  box.innerHTML = Object.entries(POS_NAMES).map(([k, v]) =>
+    `<button type="button" data-spos="${k}" class="${cur === k ? 'on' : ''}" title="${v}">${v}</button>`).join('');
+  box.querySelectorAll('button[data-spos]').forEach((b) => {
+    b.addEventListener('click', () => {
+      stravaUI.pos = b.dataset.spos;
+      box.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
+      refreshPreview();
+    });
+  });
+}
+
+const STRAVA_PRESET_ICONS = {
+  classic:     '<svg viewBox="0 0 20 16" width="18" height="14" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="1" width="14" height="14" rx="2" opacity=".45"/><path d="M6 5h8M5 8.5h10M7 12h6" stroke-linecap="round"/></svg>',
+  frostedCard: '<svg viewBox="0 0 20 16" width="18" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="1.5" width="16" height="13" rx="2.5"/><path d="M5 5.5c2-2 4 1 6-1s2-1 4 0" stroke-linecap="round"/><rect x="4.5" y="9" width="5" height="3.5" rx="1"/><rect x="10.5" y="9" width="5" height="3.5" rx="1"/></svg>',
+  magazine:    '<svg viewBox="0 0 20 16" width="18" height="14" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 2.5h14M5 6.5h10" stroke-linecap="round"/><path d="M5 6.5h10" stroke-width="2.6"/><path d="M3 11.5h14M6.5 11.5v3M13.5 11.5v3" stroke-linecap="round"/></svg>',
+  pills:       '<svg viewBox="0 0 20 16" width="18" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="3" y="2" width="11" height="3.5" rx="1.7"/><rect x="6" y="6.5" width="11" height="3.5" rx="1.7"/><rect x="3" y="11" width="10" height="3.5" rx="1.7"/></svg>',
+  dotted:      '<svg viewBox="0 0 20 16" width="18" height="14" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 4c3-2 6 2 12-1" stroke-linecap="round"/><path d="M3 8.5h4M13 8.5h4M3 12h5M12 12h5" stroke-linecap="round"/><circle cx="10" cy="8.5" r=".7" fill="currentColor"/><circle cx="10" cy="12" r=".7" fill="currentColor"/></svg>',
+  receipt:     '<svg viewBox="0 0 20 16" width="18" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 1.5h12v12l-2-1.5-2 1.5-2-1.5-2 1.5-2-1.5-2 1.5z"/><path d="M6.5 5.5h7M6.5 8.5h7" stroke-linecap="round"/></svg>',
+  medal:       '<svg viewBox="0 0 20 16" width="18" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="10" cy="6" r="4.2"/><path d="M6 12.5h8M4.5 14.5h11" stroke-linecap="round"/></svg>',
+  cornerStamp: '<svg viewBox="0 0 20 16" width="18" height="14" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="1.5" width="14" height="13" rx="2.5"/><path d="M6 4.5v3M6 10h6M6 12.5h8" stroke-linecap="round"/></svg>',
+  routeOnly:   '<svg viewBox="0 0 20 16" width="18" height="14" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 12.5C5 7 9 11 11 6.5S15 4 16.5 3.5" stroke-linecap="round"/><circle cx="4" cy="12.5" r="1.4" fill="currentColor"/><circle cx="16.5" cy="3.5" r="1.4" fill="currentColor"/></svg>',
+  split:       '<svg viewBox="0 0 20 16" width="18" height="14" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 11.5C4.5 6 7 9 9.5 4.5" stroke-linecap="round"/><path d="M12 4.5h5M12 8h5M12 11.5h5" stroke-linecap="round"/></svg>',
+  leftRail:    '<svg viewBox="0 0 20 16" width="18" height="14" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 2.5v11" stroke-width="2.2" stroke-linecap="round"/><path d="M5.5 4.5h3M5.5 8h3M5.5 11.5h3M11.5 11.5c2-5 4-2 5.5-7" stroke-linecap="round"/></svg>',
+  bar:         '<svg viewBox="0 0 20 16" width="18" height="14" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 7.5C6.5 3 10 8 16 3.5" stroke-linecap="round"/><path d="M3 12.5h3.5M8.2 12.5h3.5M13.5 12.5H17" stroke-linecap="round" stroke-width="2"/></svg>',
+  minimalDual: '<svg viewBox="0 0 20 16" width="18" height="14" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 6.5C7 3 11 6.5 16 3" stroke-linecap="round"/><path d="M3 9.5h14" opacity=".6"/><path d="M3 12.5h4M8.5 12.5h4M14 12.5h3" stroke-linecap="round"/></svg>',
+  stravaPro:   '<svg viewBox="0 0 20 16" width="18" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="4" width="5" height="8" rx="1"/><path d="M9 6h3.5M9 10h4.5" stroke-linecap="round"/><path d="M15.5 6h2M15.5 10h2" stroke-linecap="round"/></svg>',
+  climb:       '<svg viewBox="0 0 20 16" width="18" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 5c3-2.5 7 1.5 14-2" stroke-linecap="round"/><path d="M3 11l4-3 4 1.5 6-3V11z" opacity=".8"/><path d="M3 13.5h14" stroke-linecap="round"/></svg>',
+  hud:         '<svg viewBox="0 0 20 16" width="18" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 5V2.5h2.5M15.5 2.5H18V5M2 11v2.5h2.5M15.5 13.5H18V11" stroke-linecap="round"/><path d="M4.5 11.5l3.5-2.5 3 1.5 4.5-3" stroke-linecap="round"/></svg>',
+  badge:       '<svg viewBox="0 0 20 16" width="18" height="14" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M5 7c2.5-3.5 6 0 10-3" stroke-linecap="round"/><path d="M4 12h3M8.5 12h3M13 12h3" stroke-linecap="round"/></svg>',
+};
+
+function renderStravaPresets() {
+  const box = $('strava-presets');
+  if (!box) return;
+  const list = (stravaUI.meta && stravaUI.meta.presets) || [];
+  box.innerHTML = list.map((p) => {
+    const ic = STRAVA_PRESET_ICONS[p.id] || STRAVA_PRESET_ICONS.badge;
+    return `<button type="button" class="strava-preset-btn${stravaUI.preset === p.id ? ' on' : ''}" data-spreset="${esc(p.id)}" title="${esc(p.zh)}"><span class="strava-preset-ic" aria-hidden="true">${ic}</span><span class="strava-preset-name">${esc(p.zh)}</span></button>`;
+  }).join('');
+  box.querySelectorAll('[data-spreset]').forEach((b) => b.addEventListener('click', () => {
+    stravaUI.preset = b.dataset.spreset;
+    renderStravaPresets();
+    refreshPreview();
+  }));
+}
+
+function renderStravaFonts() {
+  const box = $('strava-fonts');
+  if (!box) return;
+  const list = (stravaUI.meta && stravaUI.meta.fonts) || [];
+  box.innerHTML = list.map((f) => {
+    const st = `font-family:${esc(f.family)};font-weight:${f.w || '700'};font-style:${f.style || 'normal'};letter-spacing:${f.tracking ? `${f.tracking}em` : '0'}`;
+    return `<button type="button" class="strava-font-btn${stravaUI.font === f.id ? ' on' : ''}" data-sfont="${esc(f.id)}" title="${esc(f.zh)}"><span class="strava-font-sample" style="${st}">${esc(f.sample || '42.8km')}</span><span class="strava-font-name">${esc(f.zh)}</span></button>`;
+  }).join('');
+  const cur = list.find((f) => f.id === stravaUI.font) || list[0];
+  if ($('strava-font-cur') && cur) $('strava-font-cur').textContent = `${cur.zh} · ${list.length} 款`;
+  box.querySelectorAll('[data-sfont]').forEach((b) => b.addEventListener('click', () => {
+    stravaUI.font = b.dataset.sfont;
+    renderStravaFonts();
+    refreshPreview();
+  }));
+}
+
+function renderStravaColors() {
+  const box = $('strava-colors');
+  if (!box) return;
+  const list = (stravaUI.meta && stravaUI.meta.colors) || [];
+  box.innerHTML = list.map((c) =>
+    `<button type="button" class="strava-swatch${stravaUI.routeColor === c.id ? ' on' : ''}" data-scolor="${esc(c.id)}" title="${esc(c.zh)}" style="background:${esc(c.hex)}"></button>`
+  ).join('');
+  box.querySelectorAll('[data-scolor]').forEach((b) => b.addEventListener('click', () => {
+    stravaUI.routeColor = b.dataset.scolor;
+    renderStravaColors();
+    refreshPreview();
+  }));
+}
+
+function renderStravaSelects() {
+  const meta = stravaUI.meta || {};
+  const bSel = $('strava-brand');
+  if (bSel && Array.isArray(meta.brandStyles)) {
+    bSel.innerHTML = meta.brandStyles.map((b) => `<option value="${esc(b.id)}">${esc(b.zh)}</option>`).join('');
+    bSel.value = stravaUI.brandStyle;
+    refreshDD(bSel);
+  }
+  renderStravaFonts();
+}
+
+function renderStravaMetrics() {
+  const box = $('strava-metrics');
+  if (!box) return;
+  const sum = stravaUI.summary;
+  if (!sum || !Array.isArray(sum.availableMetrics) || !sum.availableMetrics.length) {
+    box.innerHTML = '<span class="muted">导入运动轨迹后勾选要展示的指标</span>';
+    return;
+  }
+  box.innerHTML = sum.availableMetrics.map((m) => {
+    const on = stravaUI.metrics.includes(m.key) || stravaUI.metrics.includes(m.actualKey);
+    return `<label title="${esc(m.label)}">
+      <input type="checkbox" data-sm="${esc(m.key)}" ${on ? 'checked' : ''}>
+      <span>${esc(m.label)}</span>
+      <span class="hint">${esc(m.text)}</span>
+    </label>`;
+  }).join('');
+  box.querySelectorAll('input[data-sm]').forEach((el) => el.addEventListener('change', () => {
+    const k = el.dataset.sm;
+    const clean = stravaUI.metrics.filter((x) => x !== k && !(k === 'speedOrPace' && (x === 'speed' || x === 'pace')));
+    if (el.checked) clean.push(k);
+    stravaUI.metrics = clean;
+    refreshPreview();
+  }));
+}
+
+function renderStravaMiniProfile() {
+  const host = $('strava-mini-profile');
+  const sum = stravaUI.summary;
+  if (!host || !sum) return;
+  const prof = sum.miniProfile || [];
+  if (prof.length < 2) {
+    host.innerHTML = '';
+    host.classList.add('hidden');
+    return;
+  }
+  host.classList.remove('hidden');
+  let minE = Infinity, maxE = -Infinity;
+  for (const p of prof) { if (p.ele < minE) minE = p.ele; if (p.ele > maxE) maxE = p.ele; }
+  const spanE = Math.max(5, maxE - minE);
+  const W = 480, H = 42, maxI = Math.max(1, (sum.pointCount || 1) - 1);
+  const pts = prof.map((p) => {
+    const x = (p.idx / maxI) * W;
+    const y = H - 3 - ((p.ele - minE) / spanE) * (H - 8);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  }).join(' ');
+  const x0 = ((stravaUI.i0 / maxI) * W).toFixed(1);
+  const x1 = ((stravaUI.i1 / maxI) * W).toFixed(1);
+  const wSel = Math.max(2, Number(x1) - Number(x0));
+  host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
+    <polygon points="0,${H} ${pts} ${W},${H}" fill="rgba(148,163,184,0.22)"/>
+    <polyline points="${pts}" fill="none" stroke="rgba(148,163,184,0.65)" stroke-width="1.4"/>
+    <rect x="${x0}" y="0" width="${wSel}" height="${H}" fill="rgba(252,76,2,0.18)"/>
+    <line x1="${x0}" y1="0" x2="${x0}" y2="${H}" stroke="#10b981" stroke-width="2"/>
+    <line x1="${x1}" y1="0" x2="${x1}" y2="${H}" stroke="#ef4444" stroke-width="2"/>
+  </svg>`;
+}
+
+function renderStravaTrackCard() {
+  const sum = stravaUI.summary;
+  const badge = $('strava-track-badge');
+  const card = $('strava-track-card');
+  if (!sum || !stravaUI.trackId) {
+    if (badge) badge.textContent = '未导入运动轨迹';
+    if (card) card.classList.add('hidden');
+    renderStravaMetrics();
+    return;
+  }
+  const st = sum.stats || sum.fullStats || {};
+  const kindTag = sum.kind === 'db' ? 'Panel' : String(sum.kind || '').toUpperCase();
+  const parts = [kindTag, `${Number(st.distanceKm || 0).toFixed(2)} km`];
+  if (st.moveTimeSec != null) parts.push(fmtStravaDur(st.moveTimeSec));
+  if (st.elevGain != null) parts.push(`↑${st.elevGain}m`);
+  if (st.avgPower != null) parts.push(`${st.avgPower}W`);
+  if (st.avgHr != null) parts.push(`${st.avgHr}bpm`);
+  if (badge) badge.textContent = `${sum.title || sum.name} · ${Number(st.distanceKm || 0).toFixed(1)} km`;
+  if (card) card.classList.remove('hidden');
+  if ($('strava-track-title')) $('strava-track-title').textContent = sum.title || sum.name || '未命名活动';
+  if ($('strava-track-meta')) $('strava-track-meta').textContent = parts.join(' · ');
+
+  const cropWrap = $('strava-crop-wrap');
+  const n = sum.pointCount || 0;
+  if (cropWrap) {
+    cropWrap.classList.toggle('hidden', n <= 1);
+    if (n > 1) {
+      $('strava-i0').max = String(n - 1);
+      $('strava-i1').max = String(n - 1);
+      $('strava-i0').value = String(stravaUI.i0);
+      $('strava-i1').value = String(stravaUI.i1);
+      if ($('strava-crop-info')) {
+        $('strava-crop-info').textContent = `点 ${stravaUI.i0 + 1}..${stravaUI.i1 + 1} / ${n} · ${Number(st.distanceKm || 0).toFixed(2)} km`;
+      }
+      renderStravaMiniProfile();
+    }
+  }
+  renderStravaMetrics();
+}
+
+function setStravaTrack(summary, resetTitle = false) {
+  stravaUI.trackId = summary ? summary.trackId : null;
+  stravaUI.summary = summary || null;
+  const maxIdx = summary && summary.pointCount > 0 ? summary.pointCount - 1 : 0;
+  stravaUI.i0 = 0;
+  stravaUI.i1 = maxIdx;
+  if (resetTitle && summary) {
+    stravaUI.title = summary.title || '';
+    if ($('strava-title')) $('strava-title').value = stravaUI.title;
+  }
+  renderStravaTrackCard();
+  updateRun();
+  refreshPreview();
+}
+
+const refreshStravaStats = debounce(async () => {
+  if (!stravaUI.trackId) return;
+  try {
+    const r = await api('/api/strava/stats', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        trackId: stravaUI.trackId, i0: stravaUI.i0, i1: stravaUI.i1,
+        unit: stravaUI.unit, speedMode: stravaUI.speedMode,
+      }),
+    });
+    stravaUI.summary = r;
+    renderStravaTrackCard();
+    refreshPreview();
+  } catch { /* ignore */ }
+}, 180);
+
+function stravaGroupDef() {
+  if (!state.layers.strava || !stravaUI.trackId) return null;
+  const st = stravaUI.summary && (stravaUI.summary.stats || stravaUI.summary.fullStats);
+  return {
+    strava: {
+      enabled: true,
+      trackId: stravaUI.trackId,
+      stravaFile: stravaUI.stravaFile || null,
+      sourceMeta: stravaUI.summary ? {
+        kind: stravaUI.summary.kind,
+        name: stravaUI.summary.name,
+        title: stravaUI.summary.title,
+        distanceKm: st && st.distanceKm != null ? Math.round(st.distanceKm * 100) / 100 : null,
+      } : null,
+      preset: stravaUI.preset,
+      brandStyle: stravaUI.brandStyle,
+      font: stravaUI.font,
+      routeColor: stravaUI.routeColor,
+      textTheme: stravaUI.textTheme,
+      aspect: stravaUI.aspect,
+      scale: stravaUI.scale,
+      lineWidth: stravaUI.lineWidth,
+      unit: stravaUI.unit,
+      speedMode: stravaUI.speedMode,
+      showRoute: stravaUI.showRoute,
+      showStart: stravaUI.showStart,
+      showEnd: stravaUI.showEnd,
+      showDate: stravaUI.showDate,
+      showCps: stravaUI.showCps,
+      title: stravaUI.title,
+      metrics: stravaUI.metrics.slice(),
+      i0: stravaUI.i0,
+      i1: stravaUI.i1,
+      routeScale: stravaUI.routeScale,
+      textScale: stravaUI.textScale,
+    },
+    position: stravaUI.pos || 'se',
+    sizePct: stravaUI.sizePct,
+    marginPct: stravaUI.marginPct,
+    opacity: stravaUI.opacity,
+    autoColor: stravaUI.autoColor,
+  };
+}
+
+function applyStravaGroup(g, restoredTracks = []) {
+  const on = isStravaGroup(g);
+  if (!on) {
+    stravaUI.stravaFile = null;
+    return;
+  }
+  const s = g.strava;
+  stravaUI.preset = s.preset || 'classic';
+  stravaUI.brandStyle = s.brandStyle || 'strava-orange';
+  stravaUI.font = s.font || 'sans';
+  stravaUI.routeColor = s.routeColor || '#fc4c02';
+  stravaUI.textTheme = s.textTheme || 'light';
+  stravaUI.aspect = s.aspect || 'auto';
+  stravaUI.scale = s.scale || 2;
+  stravaUI.lineWidth = s.lineWidth ?? 7;
+  stravaUI.unit = s.unit || 'metric';
+  stravaUI.speedMode = s.speedMode || 'auto';
+  stravaUI.showRoute = s.showRoute !== false;
+  stravaUI.showStart = s.showStart !== false;
+  stravaUI.showEnd = s.showEnd !== false;
+  stravaUI.showDate = s.showDate === true;
+  stravaUI.showCps = s.showCps !== false;
+  stravaUI.title = s.title != null ? s.title : '';
+  stravaUI.metrics = Array.isArray(s.metrics) && s.metrics.length ? s.metrics.slice() : STRAVA_DEFAULT_METRICS.slice();
+  stravaUI.pos = g.position || 'se';
+  stravaUI.sizePct = g.sizePct ?? 32;
+  stravaUI.marginPct = g.marginPct ?? 3;
+  stravaUI.opacity = g.opacity ?? 95;
+  stravaUI.autoColor = !!g.autoColor;
+  stravaUI.routeScale = s.routeScale ?? 1;
+  stravaUI.textScale = s.textScale ?? 1;
+  stravaUI.stravaFile = s.stravaFile || null;
+
+  const hit = restoredTracks.find((x) => x.stravaFile === s.stravaFile) || restoredTracks[0];
+  if (hit && hit.summary) {
+    stravaUI.trackId = hit.trackId;
+    stravaUI.summary = hit.summary;
+    const maxIdx = Math.max(0, (hit.summary.pointCount || 1) - 1);
+    stravaUI.i0 = s.i0 != null ? Math.min(maxIdx, Math.max(0, s.i0)) : 0;
+    stravaUI.i1 = s.i1 != null ? Math.min(maxIdx, Math.max(stravaUI.i0, s.i1)) : maxIdx;
+  }
+  syncStravaControls();
+}
+
+function syncStravaControls() {
+  renderStravaPresets();
+  renderStravaColors();
+  renderStravaSelects();
+  renderStravaPos();
+  if ($('strava-theme')) { $('strava-theme').value = stravaUI.textTheme; refreshDD($('strava-theme')); }
+  if ($('strava-unit')) { $('strava-unit').value = stravaUI.unit; refreshDD($('strava-unit')); }
+  if ($('strava-speedmode')) { $('strava-speedmode').value = stravaUI.speedMode; refreshDD($('strava-speedmode')); }
+  if ($('strava-aspect')) { $('strava-aspect').value = stravaUI.aspect; refreshDD($('strava-aspect')); }
+  if ($('strava-scale')) { $('strava-scale').value = String(stravaUI.scale); refreshDD($('strava-scale')); }
+  if ($('strava-lw')) { $('strava-lw').value = stravaUI.lineWidth; $('strava-lwv').textContent = String(stravaUI.lineWidth); }
+  if ($('strava-title')) $('strava-title').value = stravaUI.title ?? '';
+  if ($('strava-show-route')) $('strava-show-route').checked = stravaUI.showRoute;
+  if ($('strava-show-start')) $('strava-show-start').checked = stravaUI.showStart;
+  if ($('strava-show-end')) $('strava-show-end').checked = stravaUI.showEnd;
+  if ($('strava-show-date')) $('strava-show-date').checked = stravaUI.showDate;
+  if ($('strava-show-cps')) $('strava-show-cps').checked = stravaUI.showCps;
+  if ($('strava-size')) { $('strava-size').value = stravaUI.sizePct; $('strava-sizev').textContent = String(stravaUI.sizePct); }
+  if ($('strava-mg')) { $('strava-mg').value = stravaUI.marginPct; $('strava-mgv').textContent = String(stravaUI.marginPct); }
+  if ($('strava-op')) { $('strava-op').value = stravaUI.opacity; $('strava-opv').textContent = String(stravaUI.opacity); }
+  if ($('strava-autocolor')) $('strava-autocolor').checked = stravaUI.autoColor;
+  if ($('strava-rs')) { const p = Math.round(stravaUI.routeScale * 100); $('strava-rs').value = p; $('strava-rsv').textContent = String(p); }
+  if ($('strava-ts')) { const p = Math.round(stravaUI.textScale * 100); $('strava-ts').value = p; $('strava-tsv').textContent = String(p); }
+  renderStravaTrackCard();
+}
+
+async function uploadStravaFile(file) {
+  if (!file) return;
+  const badge = $('strava-track-badge');
+  if (badge) badge.textContent = `解析 ${file.name}…`;
+  try {
+    const fd = new FormData();
+    fd.append('file', file);
+    fd.append('unit', stravaUI.unit);
+    fd.append('speedMode', stravaUI.speedMode);
+    const summary = await api('/api/strava/parse', { method: 'POST', body: fd });
+    stravaUI.stravaFile = null;
+    if (!state.layers.strava) setLayer('strava');
+    setStravaTrack(summary, true);
+  } catch (e) {
+    if (badge) badge.textContent = '✗ ' + e.message;
+  }
+}
+
+async function fetchStravaActivities() {
+  const urlInp = $('strava-panel-url');
+  const tokInp = $('strava-panel-token');
+  const status = $('strava-panel-status');
+  const listEl = $('strava-activity-list');
+  const baseUrl = (urlInp ? urlInp.value : '').trim();
+  const token = tokInp ? tokInp.value.trim() : '';
+  const search = $('strava-panel-search') ? $('strava-panel-search').value.trim() : '';
+  if (!baseUrl) { if (status) status.textContent = '请填写 Strava Panel 服务地址'; return; }
+  localStorage.setItem('imgmark_strava_url', baseUrl);
+  if (token) localStorage.setItem('imgmark_strava_token', token);
+  else localStorage.removeItem('imgmark_strava_token');
+
+  if (status) status.textContent = '正在连接 Strava Panel 拉取活动…';
+  try {
+    const r = await api('/api/strava/panel/activities', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ baseUrl, token, search, limit: 30 }),
+    });
+    const acts = Array.isArray(r.activities) ? r.activities : [];
+    stravaUI.activities = acts;
+    if (status) status.textContent = acts.length ? `已获取 ${acts.length} 条最近活动，点击即可导入` : '未找到匹配的活动';
+    const curActId = stravaUI.summary && stravaUI.summary.activityId;
+    if (listEl) {
+      listEl.innerHTML = acts.map((a) => {
+        const km = (Number(a.distance || 0) / 1000).toFixed(2);
+        const ele = Math.round(Number(a.total_elevation_gain || 0));
+        const dur = fmtStravaDur(Number(a.moving_time || 0));
+        const dt = String(a.start_date_local || a.start_date || '').slice(0, 10);
+        const pw = a.average_watts ? ` · ${Math.round(a.average_watts)}W` : '';
+        const on = curActId && Number(curActId) === Number(a.id);
+        return `<button type="button" class="strava-act-item${on ? ' on' : ''}" data-act-id="${Number(a.id)}">
+          <div class="strava-act-main">
+            <b>${esc(a.name || ('#' + a.id))}</b>
+            <span>${esc(dt)} · ${esc(a.type || '')} · ${km} km · ${dur} · ↑${ele}m${pw}</span>
+          </div>
+          <span class="tag">${on ? '已选' : '导入'}</span>
+        </button>`;
+      }).join('');
+      listEl.querySelectorAll('[data-act-id]').forEach((b) => b.addEventListener('click', () => {
+        importStravaActivity(+b.dataset.actId);
+      }));
+    }
+  } catch (e) {
+    if (status) status.textContent = '✗ ' + e.message;
+  }
+}
+
+async function importStravaActivity(activityId) {
+  const baseUrl = ($('strava-panel-url') ? $('strava-panel-url').value : '').trim();
+  const token = $('strava-panel-token') ? $('strava-panel-token').value.trim() : '';
+  const status = $('strava-panel-status');
+  if (status) status.textContent = '正在加载活动轨迹与 Streams…';
+  try {
+    const summary = await api('/api/strava/panel/import', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ baseUrl, token, activityId, unit: stravaUI.unit, speedMode: stravaUI.speedMode }),
+    });
+    stravaUI.stravaFile = null;
+    if (status) status.textContent = `已导入：${summary.title}（${summary.pointCount ? `${summary.pointCount} 个轨迹点` : '摘要模式'}）`;
+    document.querySelectorAll('#strava-activity-list .strava-act-item').forEach((el) => {
+      const hit = +el.dataset.actId === Number(activityId);
+      el.classList.toggle('on', hit);
+      const tag = el.querySelector('.tag');
+      if (tag) tag.textContent = hit ? '已选' : '导入';
+    });
+    if (!state.layers.strava) setLayer('strava');
+    setStravaTrack(summary, true);
+  } catch (e) {
+    if (status) status.textContent = '✗ ' + e.message;
+  }
+}
+
+async function loadStravaMeta() {
+  try {
+    stravaUI.meta = await api('/api/strava/meta');
+  } catch {
+    stravaUI.meta = { presets: [], brandStyles: [], fonts: [], colors: [] };
+  }
+  syncStravaControls();
+}
+
+function bindStravaUI() {
+  if (!$('type-strava')) return;
+  if ($('strava-panel-url')) {
+    $('strava-panel-url').value = localStorage.getItem('imgmark_strava_url') || 'http://127.0.0.1:9346';
+  }
+  if ($('strava-panel-token')) {
+    $('strava-panel-token').value = localStorage.getItem('imgmark_strava_token') || '';
+  }
+  $('strava-file').addEventListener('change', (e) => {
+    const f = (e.target.files || [])[0];
+    e.target.value = '';
+    if (f) uploadStravaFile(f);
+  });
+  $('strava-file-btn').addEventListener('click', async (e) => {
+    if (state.fnosAvailable && state.sdk) {
+      e.preventDefault();
+      const paths = await pickFnosFiles({
+        multiple: false, accept: ['.fit', '.gpx'], title: '选择 FIT / GPX 运动轨迹文件',
+      });
+      if (paths && paths.length) {
+        const file = await fetchFnosFile(paths[0]);
+        uploadStravaFile(file);
+      }
+    }
+  });
+  $('strava-panel-toggle').addEventListener('click', () => {
+    stravaUI.panelOpen = !stravaUI.panelOpen;
+    $('strava-panel-box').classList.toggle('hidden', !stravaUI.panelOpen);
+    $('strava-panel-toggle').classList.toggle('on', stravaUI.panelOpen);
+  });
+  document.querySelectorAll('[data-panel-url]').forEach((b) => b.addEventListener('click', () => {
+    $('strava-panel-url').value = b.dataset.panelUrl;
+    fetchStravaActivities();
+  }));
+  $('strava-panel-fetch').addEventListener('click', fetchStravaActivities);
+  $('strava-panel-search').addEventListener('keydown', (e) => { if (e.key === 'Enter') fetchStravaActivities(); });
+  $('strava-track-clear').addEventListener('click', () => {
+    stravaUI.stravaFile = null;
+    setStravaTrack(null, false);
+  });
+  $('strava-i0').addEventListener('input', () => {
+    const v = +$('strava-i0').value;
+    stravaUI.i0 = Math.min(v, Math.max(0, stravaUI.i1 - 1));
+    $('strava-i0').value = String(stravaUI.i0);
+    renderStravaMiniProfile();
+    refreshStravaStats();
+  });
+  $('strava-i1').addEventListener('input', () => {
+    const v = +$('strava-i1').value;
+    stravaUI.i1 = Math.max(v, Math.min(+$('strava-i1').max, stravaUI.i0 + 1));
+    $('strava-i1').value = String(stravaUI.i1);
+    renderStravaMiniProfile();
+    refreshStravaStats();
+  });
+  $('strava-crop-reset').addEventListener('click', () => {
+    if (!stravaUI.summary) return;
+    stravaUI.i0 = 0;
+    stravaUI.i1 = Math.max(0, (stravaUI.summary.pointCount || 1) - 1);
+    refreshStravaStats();
+  });
+
+  $('strava-brand').addEventListener('change', () => { stravaUI.brandStyle = $('strava-brand').value; refreshPreview(); });
+  $('strava-theme').addEventListener('change', () => { stravaUI.textTheme = $('strava-theme').value; refreshPreview(); });
+  $('strava-aspect').addEventListener('change', () => { stravaUI.aspect = $('strava-aspect').value; refreshPreview(); });
+  $('strava-scale').addEventListener('change', () => { stravaUI.scale = +$('strava-scale').value || 2; refreshPreview(); });
+  $('strava-unit').addEventListener('change', () => { stravaUI.unit = $('strava-unit').value; refreshStravaStats(); });
+  $('strava-speedmode').addEventListener('change', () => { stravaUI.speedMode = $('strava-speedmode').value; refreshStravaStats(); });
+  $('strava-title').addEventListener('input', () => { stravaUI.title = $('strava-title').value; refreshPreview(); });
+
+  const bindChk = (id, key) => {
+    $(id).addEventListener('change', () => { stravaUI[key] = $(id).checked; refreshPreview(); });
+  };
+  bindChk('strava-show-route', 'showRoute');
+  bindChk('strava-show-start', 'showStart');
+  bindChk('strava-show-end', 'showEnd');
+  bindChk('strava-show-date', 'showDate');
+  bindChk('strava-show-cps', 'showCps');
+  bindChk('strava-autocolor', 'autoColor');
+
+  const bindRng = (id, lbl, fn) => {
+    $(id).addEventListener('input', () => { $(lbl).textContent = $(id).value; fn(+$(id).value); refreshPreview(); });
+  };
+  bindRng('strava-lw', 'strava-lwv', (v) => { stravaUI.lineWidth = v; });
+  bindRng('strava-size', 'strava-sizev', (v) => { stravaUI.sizePct = v; });
+  bindRng('strava-mg', 'strava-mgv', (v) => { stravaUI.marginPct = v; });
+  bindRng('strava-op', 'strava-opv', (v) => { stravaUI.opacity = v; });
+  bindRng('strava-rs', 'strava-rsv', (v) => { stravaUI.routeScale = v / 100; });
+  bindRng('strava-ts', 'strava-tsv', (v) => { stravaUI.textScale = v / 100; });
+
+  renderStravaPos();
+  loadStravaMeta();
 }
 
 // ---------- 框选裁剪 ----------
@@ -1208,10 +1808,16 @@ async function doRefreshPreview() {
   // 预览区放的是真图时就地重渲它 —— 改样式看到的仍是自己那张照片，而不是换回示例图
   if (previewOwnMode && previewOwn) { await renderOwn(); return; }
   const groups = groupsForPayload();
-  const hasLogoGroup = groups.some((g) => !g.text);
+  const hasLogoGroup = groups.some((g) => !g.text && !g.strava);
   const frame = frameDef();
-  // 三类型任一有内容就预览：logo 组需要水印就绪；纯文字/纯边框不需要 logo
-  if ((!groups.length && !frame) || (hasLogoGroup && !state.watermarkId)) return;
+  // 三类型任一有内容就预览：logo 组需要水印就绪；文字/Strava/纯边框不需要 logo
+  if ((!groups.length && !frame) || (hasLogoGroup && !state.watermarkId)) {
+    $('style-preview').src = PLACEHOLDER_STYLE;
+    $('style-preview-auto').classList.add('hidden');
+    $('preview-cap-auto').classList.add('hidden');
+    updatePreviewCaps();
+    return;
+  }
   try {
     const r = await api('/api/preview', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -1617,7 +2223,11 @@ function options() {
     quality: +$('opt-quality').value,
     mozjpeg: !!($('opt-mozjpeg') && $('opt-mozjpeg').checked),
     sizeBase: $('opt-sizebase') ? $('opt-sizebase').value : 'long',
-    autoColor: !$('opt-autocolor').disabled && $('opt-autocolor').checked,
+    autoColor: state.layers.strava
+      ? !!($('strava-autocolor') && $('strava-autocolor').checked)
+      : state.layers.text
+        ? !!($('exif-autocolor') && $('exif-autocolor').checked)
+        : (!$('opt-autocolor').disabled && $('opt-autocolor').checked),
     cropRatio: $('opt-cropratio') ? $('opt-cropratio').value || null : null,
     // 裁剪取景方式：智能（保细节）/ 居中（合照）
     cropAnchor: $('opt-cropanchor') ? $('opt-cropanchor').value : 'smart',
@@ -2020,8 +2630,9 @@ function updateRun() {
   const ready = {
     logo: !!state.watermarkId && state.groups.length > 0,
     text: style === '' ? !!exifGroupDef() : !!frameDef(),
+    strava: !!stravaUI.trackId,
   };
-  const active = ['logo', 'text'].filter((k) => state.layers[k]);
+  const active = LAYERS.filter((k) => state.layers[k]);
   const styleReady = active.length > 0 && active.every((k) => ready[k]);
   // 仅导出：不需要任何水印样式，有输出动作（裁剪/长边/格式/重命名）即可跑
   const exportOnly = !!$('opt-exportonly') && $('opt-exportonly').checked;
@@ -2037,6 +2648,7 @@ function updateRun() {
     : exportOnly ? '仅导出：请至少配置裁剪、长边上限、输出格式或重命名中的一项'
     : !active.length ? '先选择一类水印'
     : pending === 'logo' ? (!state.logoSet ? 'Logo 水印：先添加 logo' : 'Logo 水印：等待水印准备…')
+    : pending === 'strava' ? 'Strava 运动：请先上传 FIT/GPX 文件或从 Strava Panel 导入活动'
     : style === '' ? '文字 / 画框：先勾选要输出的字段'
     : '文字 / 画框：请选择边框样式';
 }
@@ -2253,7 +2865,7 @@ async function run() {
   const exportOnly = $('opt-exportonly').checked;
   // 纯相机参数 / 纯边框（不传 logo）/ 仅导出（什么都不叠）都能跑，服务端都放行
   if (!src || (!groups.length && !frame && !exportOnly)) return;
-  if (!exportOnly && groups.some((g) => !g.text) && !state.watermarkId) return; // 有 logo 组但水印失效
+  if (!exportOnly && groups.some((g) => !g.text && !g.strava) && !state.watermarkId) return; // 有 logo 组但水印失效
   const overwrite = $('opt-overwrite').checked;
   if (overwrite && !(await appConfirm('⚠ 将直接覆盖原图片文件（不可恢复），确定继续？', { okText: '覆盖并继续', danger: true }))) return;
 
@@ -2805,6 +3417,8 @@ function updateCullExportSummary() {
     } else if (selectedPresetId) {
       const p = presets.find((x) => x.id === selectedPresetId);
       if (p) presetText = p.name;
+    } else if (state.layers.strava) {
+      presetText = stravaUI.trackId ? 'Strava运动' : '未导轨迹';
     } else if (state.layers.text) {
       const f = frameDef();
       presetText = f ? (f.style ? `边框(${f.style})` : '相机文字') : '相机文字';
@@ -3614,7 +4228,9 @@ function init() {
   slider('wm-tol', 'tol-v'); slider('opt-quality', 'q-v');
 
   // 原生 select 统一升级为自定义下拉（保留原生元素做数据源与事件目标）
-  ['wm-bg', 'opt-sizebase', 'opt-format', 'opt-cropratio', 'opt-cropratio-port', 'opt-cropanchor', 'exif-sep', 'exif-weight', 'exif-font', 'exif-frame-align'].forEach((id) => enhanceSelect($(id)));
+  ['wm-bg', 'opt-sizebase', 'opt-format', 'opt-cropratio', 'opt-cropratio-port', 'opt-cropanchor',
+    'exif-sep', 'exif-weight', 'exif-font', 'exif-frame-align',
+    'strava-brand', 'strava-theme', 'strava-unit', 'strava-speedmode', 'strava-aspect', 'strava-scale'].forEach((id) => enhanceSelect($(id)));
   renderFramePresets();
   ['wm-tol', 'opt-quality'].forEach((id) => $(id).addEventListener('input', refreshPreview));
   bindPreviewOn('#opt-maxedge', 'input');
@@ -3652,16 +4268,18 @@ function init() {
   let savedLayers = null;
   try { savedLayers = JSON.parse(localStorage.getItem('imgmark_layers') || '{}'); } catch { /* 损坏则用默认 */ }
   if (savedLayers && typeof savedLayers === 'object') {
-    // 旧存档里两层可能同时开着（或 exif/frame 分开存），此时一律按 Logo 页收拢
-    const textOn = !!(savedLayers.text ?? savedLayers.exif ?? savedLayers.frame);
-    const logoOn = savedLayers.logo !== false;
-    state.layers = { logo: logoOn || !textOn, text: !logoOn && textOn };
+    // 旧存档里多层可能同时开着（或 exif/frame 分开存），此时按单一标签页收拢
+    const stravaOn = !!savedLayers.strava;
+    const textOn = !stravaOn && !!(savedLayers.text ?? savedLayers.exif ?? savedLayers.frame);
+    const logoOn = !stravaOn && !textOn && savedLayers.logo !== false;
+    state.layers = { logo: logoOn || (!textOn && !stravaOn), text: textOn, strava: stravaOn };
     localStorage.setItem('imgmark_layers', JSON.stringify(state.layers));
   }
   applyLayers();
   updateRun();
   $('group-add').addEventListener('click', addGroup);
   bindExifUI();
+  bindStravaUI();
   loadExifFields(); // 字段清单来自服务端，回来后会重绘勾选区
   loadFonts();     // 字体清单来自服务端（只给本机真装了的）
   $('preset-save').addEventListener('click', savePreset);

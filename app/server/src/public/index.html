@@ -84,15 +84,16 @@
       <div id="preset-hint" class="notes">下拉可浏览全部方案的参数摘要；选中即加载</div>
     </div>
 
-    <!-- ① 水印样式：两类水印二选一（Logo 水印 / 文字·画框）——
-         引擎里它们本就是两条独立链路（logo 分组 / EXIF 文字组 + options.frame），
+    <!-- ① 水印样式：三类水印三选一（Logo 水印 / 文字·画框 / Strava 运动）——
+         引擎里它们本就是独立链路（logo 分组 / EXIF 文字组 + options.frame / Strava 运动组），
          界面用标签页切换：选哪个就只配哪个、只跑哪个，互不干扰。
-         底部的样式预览两类共用，即改即预览。 -->
+         右侧的样式预览三类共用，即改即预览。 -->
     <div class="card">
-      <h2>① 水印样式 <small>两类水印选一种，参数即改即预览</small></h2>
+      <h2>① 水印样式 <small>三类水印选一种，参数即改即预览</small></h2>
       <div class="tabs type-tabs" id="wm-layer-tabs">
         <button type="button" class="tab on" data-layer="logo">Logo 水印</button>
         <button type="button" class="tab" data-layer="text">文字 / 画框</button>
+        <button type="button" class="tab" data-layer="strava">Strava 运动</button>
       </div>
       <div id="layer-note" class="notes type-note"></div>
 
@@ -273,6 +274,174 @@
           <div class="notes">两行都留空 → 自动用这张照片的「机型 / 曝光参数」，没有 EXIF 则整张跳过边框。
 留白比例跟着短边走，横竖构图观感一致。</div>
         </div>
+      </div>
+
+      <!-- 页签三：Strava 运动（FIT/GPX 或 Strava Panel 活动 + 透明运动贴图样式） -->
+      <div id="type-strava" class="type-panel hidden">
+        <div class="row-inline wrap">
+          <label class="file-btn" id="strava-file-btn">上传 FIT / GPX
+            <input type="file" id="strava-file" accept=".fit,.gpx" hidden>
+          </label>
+          <button type="button" id="strava-panel-toggle" class="btn">连接 Strava Panel</button>
+          <span id="strava-track-badge" class="muted">未导入运动轨迹</span>
+        </div>
+
+        <div id="strava-panel-box" class="strava-panel-box hidden">
+          <div class="row-inline wrap" style="gap:8px">
+            <input type="text" id="strava-panel-url" class="path-input" style="flex:1;min-width:180px" placeholder="http://127.0.0.1:9346">
+            <button type="button" class="btn tiny ghost" data-panel-url="http://127.0.0.1:9346">本机 :9346</button>
+            <button type="button" class="btn tiny ghost" data-panel-url="http://192.168.31.101:9120">NAS :9120</button>
+          </div>
+          <div class="row-inline wrap" style="gap:8px;margin-top:8px">
+            <input type="password" id="strava-panel-token" class="path-input short" style="width:150px" placeholder="API Token（可留空）">
+            <input type="text" id="strava-panel-search" class="path-input short" style="flex:1;min-width:120px" placeholder="搜索活动名称…">
+            <button type="button" id="strava-panel-fetch" class="btn primary">拉取最近活动</button>
+          </div>
+          <div id="strava-panel-status" class="notes"></div>
+          <div id="strava-activity-list" class="folder-list strava-act-list"></div>
+        </div>
+
+        <div id="strava-track-card" class="strava-track-card hidden">
+          <div class="strava-track-head">
+            <div style="min-width:0">
+              <b id="strava-track-title">—</b>
+              <div id="strava-track-meta" class="muted"></div>
+            </div>
+            <button type="button" id="strava-track-clear" class="btn tiny ghost">清除</button>
+          </div>
+          <div id="strava-crop-wrap" class="strava-crop-wrap hidden">
+            <div class="strava-crop-head">
+              <span>赛段裁切</span>
+              <span id="strava-crop-info" class="muted"></span>
+              <button type="button" id="strava-crop-reset" class="btn tiny ghost">重置全段</button>
+            </div>
+            <div id="strava-mini-profile" class="strava-mini-profile"></div>
+            <div class="strava-range-pair">
+              <input type="range" id="strava-i0" min="0" max="100" value="0" title="起点">
+              <input type="range" id="strava-i1" min="0" max="100" value="100" title="终点">
+            </div>
+          </div>
+        </div>
+
+        <div class="outsec">贴图版式与品牌 <small>17 套透明运动贴图 · 服务端 Canvas 与预览完全一致</small></div>
+        <div id="strava-presets" class="strava-presets"></div>
+
+        <div class="row strava-row" style="margin-top:10px">
+          <div class="field">
+            <label>品牌标识</label>
+            <select id="strava-brand"></select>
+          </div>
+          <div class="field">
+            <label>文字 / 底板主题</label>
+            <select id="strava-theme">
+              <option value="light" selected>浅色文字（配暗图）</option>
+              <option value="dark">深色文字（配亮图）</option>
+              <option value="glass">磨砂玻璃卡片</option>
+            </select>
+          </div>
+        </div>
+        <div class="row strava-row" style="margin-top:10px">
+          <div class="field" style="flex:1 1 100%">
+            <label>字体风格 <small id="strava-font-cur" class="muted"></small></label>
+            <div id="strava-fonts" class="strava-fonts"></div>
+          </div>
+        </div>
+
+        <div class="row strava-row" style="margin-top:10px">
+          <div class="field" style="flex:1 1 220px">
+            <label>路线颜色</label>
+            <div id="strava-colors" class="strava-colors"></div>
+          </div>
+          <div class="field" style="flex:0 1 170px">
+            <label>线宽 <b id="strava-lwv">7</b>px</label>
+            <input type="range" id="strava-lw" min="2" max="16" value="7">
+          </div>
+        </div>
+
+        <div class="row strava-row" style="margin-top:10px">
+          <div class="field" style="flex:1 1 190px">
+            <label>贴图标题 <span class="muted">留空不显示</span></label>
+            <input type="text" id="strava-title" class="num" style="width:100%" maxlength="80" placeholder="活动名称">
+          </div>
+          <div class="field" style="flex:0 0 auto">
+            <label>单位与速度</label>
+            <div class="row-inline" style="gap:6px">
+              <select id="strava-unit" style="min-width:86px">
+                <option value="metric" selected>公制 km</option>
+                <option value="imperial">英制 mi</option>
+              </select>
+              <select id="strava-speedmode" style="min-width:86px">
+                <option value="auto" selected>自动</option>
+                <option value="speed">速度</option>
+                <option value="pace">配速</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="row-inline wrap" style="margin-top:10px">
+          <label class="check"><input type="checkbox" id="strava-show-route" checked> 显示轨迹</label>
+          <label class="check"><input type="checkbox" id="strava-show-start" checked> 起点</label>
+          <label class="check"><input type="checkbox" id="strava-show-end" checked> 终点</label>
+          <label class="check"><input type="checkbox" id="strava-show-date"> 日期</label>
+          <label class="check"><input type="checkbox" id="strava-show-cps" checked> CP 点</label>
+        </div>
+
+        <div class="outsec">运动指标 <small>按导入轨迹可用传感数据展示</small></div>
+        <div id="strava-metrics" class="check-grid">
+          <span class="muted">导入运动轨迹后勾选要展示的指标</span>
+        </div>
+
+        <div class="outsec">位置与合成 <small>与 Logo / 文字共用同一套构图基准</small></div>
+        <div class="row-inline gc-ctrl">
+          <div class="field"><label>位置</label>
+            <div class="grid9 gc-pos" id="strava-pos"></div>
+          </div>
+          <div class="field"><label>大小 <b id="strava-sizev">32</b>%</label>
+            <input type="range" id="strava-size" min="5" max="95" value="32"></div>
+          <div class="field"><label>边距 <b id="strava-mgv">3</b>%</label>
+            <input type="range" id="strava-mg" min="0" max="25" value="3"></div>
+          <div class="field"><label>不透明度 <b id="strava-opv">95</b></label>
+            <input type="range" id="strava-op" min="5" max="100" value="95"></div>
+        </div>
+        <div class="row strava-row" style="margin-top:10px">
+          <div class="field check" style="flex:1 1 200px">
+            <label title="按落点明暗自动切换浅色/深色主题（磨砂玻璃主题不翻转）">
+              <input type="checkbox" id="strava-autocolor"> 亮度自适应换黑/白字</label>
+          </div>
+          <div class="field" style="flex:0 1 160px">
+            <label>贴图画幅</label>
+            <select id="strava-aspect">
+              <option value="auto" selected>版式默认</option>
+              <option value="portrait">竖版 9:16</option>
+              <option value="r34">竖版 3:4</option>
+              <option value="r45">竖版 4:5</option>
+              <option value="square">方形 1:1</option>
+              <option value="landscape">横版 16:9</option>
+            </select>
+          </div>
+        </div>
+        <details class="strava-adv">
+          <summary>高级微调（渲染倍率 / 轨迹与文字缩放）</summary>
+          <div class="row strava-row" style="margin-top:8px">
+            <div class="field">
+              <label>渲染清晰度</label>
+              <select id="strava-scale">
+                <option value="1">1x（快速）</option>
+                <option value="2" selected>2x（高清推荐）</option>
+                <option value="3">3x（超清）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>轨迹缩放 <b id="strava-rsv">100</b>%</label>
+              <input type="range" id="strava-rs" min="40" max="200" step="5" value="100">
+            </div>
+            <div class="field">
+              <label>文字缩放 <b id="strava-tsv">100</b>%</label>
+              <input type="range" id="strava-ts" min="50" max="180" step="5" value="100">
+            </div>
+          </div>
+        </details>
       </div>
       </div><!-- /style-config -->
 

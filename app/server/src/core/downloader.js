@@ -171,7 +171,7 @@ class DownloadManager {
 
   /** 发起下载；返回任务。同一 URL 正在下载时返回已有任务，不重复开。
    *  url 可以是整段分享文本：先自动提取其中的 http(s) 链接再校验。 */
-  start(rawInput) {
+  start(rawInput, ownerUid = null) {
     let input = String(rawInput || '').trim();
     if (!input || input.length > 8192) throw new Error('请提供有效的视频或图片链接');
     // 分享文本通用：从「35 【骑行｜…】 😆 bYP4sAlhUDjwrw0 😆 https://…」这类文本里提取链接
@@ -182,14 +182,16 @@ class DownloadManager {
     }
     const url = input;
     if (url.length > 2048) throw new Error('链接过长，请检查是否复制完整');
+    const normalizedOwner = Number.isInteger(ownerUid) && ownerUid > 0 ? ownerUid : null;
     for (const j of this.jobs.values()) {
-      if (j.url === url && (j.status === 'running' || j.status === 'queued')) return j;
+      if (j.url === url && (j.ownerUid || null) === normalizedOwner && (j.status === 'running' || j.status === 'queued')) return j;
     }
     if (this.activeCount() >= MAX_ACTIVE_DOWNLOADS) throw new Error(`下载队列已满（最多同时 ${MAX_ACTIVE_DOWNLOADS} 个），请稍后重试`);
     const job = {
       id: crypto.randomBytes(8).toString('hex'),
       url,
       tool: pickTool(url),
+      ownerUid: normalizedOwner,
       status: 'queued',
       createdAt: new Date().toISOString(),
     };

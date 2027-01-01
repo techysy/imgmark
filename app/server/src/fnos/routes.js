@@ -1,6 +1,7 @@
 'use strict';
 const express = require('express');
 const path = require('path');
+const fs = require('fs');
 
 /**
  * fnOS 开放能力路由（仅在 fnOS 应用环境内可用；否则返回 501 + 说明）。
@@ -166,11 +167,21 @@ function createFnosRouter({ client, listImages }) {
         dir.startsWith(path.posix.normalize(r).replace(/\/+$/, '') + '/'));
       if (!inside) return res.status(403).json({ error: '文件不在授权目录内' });
 
+      // ACL 检查的是授权语义路径；读取前还要检查真实路径，避免授权目录内的
+      // 符号链接把文件内容带到授权根目录之外。
+      const [realFile, realRoot] = await Promise.all([
+        fs.promises.realpath(file), fs.promises.realpath(inside),
+      ]);
+      const realRel = path.posix.relative(realRoot, realFile);
+      if (realRel === '..' || realRel.startsWith('../') || path.posix.isAbsolute(realRel)) {
+        return res.status(403).json({ error: '文件通过符号链接离开了授权目录' });
+      }
+
       const acl = await client.checkUserACL(uid, file);
       const entry = Array.isArray(acl) ? acl[0] : acl;
       if (!entry || !entry.readable) return res.status(403).json({ error: '当前用户对该文件没有读权限' });
 
-      res.sendFile(file);
+      res.sendFile(realFile);
     } catch (e) {
       res.status(500).json({ error: e.message });
     }

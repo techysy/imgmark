@@ -14,7 +14,7 @@ const path = require('path');
 const crypto = require('crypto');
 const sharp = require('sharp');
 const { IMAGE_EXTS, extOf, composeWatermark, composeGroups, applyResize } = require('./watermark');
-const { outPathFor, expectedExt, isInside, pathKey, assertOutputTarget } = require('./batch');
+const { outPathFor, expectedExt, isInside, pathKey, assertOutputTarget, writeOutputAtomic } = require('./batch');
 const { writeFileAtomic } = require('./db');
 const { parseExif } = require('./exif');
 const { renderRename } = require('./rename');
@@ -230,7 +230,7 @@ class WatcherManager {
       await fs.promises.mkdir(path.dirname(target), { recursive: true });
       if (!w.cfg.overwrite) await assertOutputTarget(target, w.cfg.outputDir);
       await this.authorizePath(w.cfg, full, target);
-      await fs.promises.writeFile(target, composed.buffer);
+      await writeOutputAtomic(target, composed.buffer, { overwrite: !!w.cfg.overwrite });
       this.db.put(chk.key, { output: target, watermarkId: w.cfg.watermarkId, watcher: w.cfg.id });
       w.stats.processed++;
     } catch (e) {
