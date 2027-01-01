@@ -11,6 +11,7 @@ const path = require('path');
 const { spawn } = require('child_process');
 const crypto = require('crypto');
 const xhs = require('./xhs');
+const { writeFileAtomic } = require('./db');
 
 const MAX_ACTIVE_DOWNLOADS = 2;
 const KEEP_JOBS = 50;
@@ -125,6 +126,7 @@ class DownloadManager {
     this.jobsFile = path.join(this.dir, 'jobs.json');
     this.jobs = new Map();
     this.children = new Map(); // id -> ChildProcess
+    this.dirFiles = new Map(); // 组图任务的产物清单缓存（前端每秒轮询，不能每次都同步遍历目录）
     this.load();
     this.exe = findYtDlpExe();
     this.gdlExe = findGalleryDlExe();
@@ -148,16 +150,47 @@ class DownloadManager {
     }
   }
 
-  save() {
-    const arr = [...this.jobs.values()].slice(0, KEEP_JOBS);
-    try { fs.writeFileSync(this.jobsFile, JSON.stringify(arr, null, 2)); } catch { /* 刷盘失败下次再试 */ }
+  /** 该保留的记录（保持插入顺序）：进行中的全部保留（删了就没法取消/查进度），
+   *  已完成的只留最近的若干条，总数凑满 KEEP_JOBS */
+  _keep(all = [...this.jobs.values()]) {
+    const isActive = (j) => j.status === 'running' || j.status === 'queued';
+    const active = all.filter(isActive);
+    const finished = all.filter((j) => !isActive(j));
+    const room = Math.max(0, KEEP_JOBS - active.length);
+    const keep = new Set(finished.slice(Math.max(0, finished.length - room)));
+    return all.filter((j) => isActive(j) || keep.has(j));
   }
 
-  list() {
-    return [...this.jobs.values()].slice(0, KEEP_JOBS).map((j) => {
-      // 组图目录任务附带文件清单，前端逐个提供下载
+  /** 丢掉超出上限的旧已完成记录（Map 按插入顺序，最早的在前面） */
+  _trim() {
+    const keep = new Set(this._keep().map((j) => j.id));
+    for (const id of [...this.jobs.keys()]) {
+      if (keep.has(id)) continue;
+      this.jobs.delete(id);
+      this.dirFiles.delete(id);
+    }
+  }
+
+  save() {
+    this._trim();
+    const arr = this._keep();
+    try { writeFileAtomic(this.jobsFile, JSON.stringify(arr, null, 2)); } catch { /* 刷盘失败下次再试 */ }
+  }
+
+  /** ownerUid 给了（fnOS 多用户）就只返回该用户的记录 ——
+   *  先过滤再截断，别让别的用户的记录把当前用户的新任务挤出列表 */
+  list(ownerUid = undefined) {
+    const all = ownerUid == null
+      ? [...this.jobs.values()]
+      : [...this.jobs.values()].filter((j) => j.ownerUid === ownerUid);
+    return this._keep(all).map((j) => {
+      // 组图目录任务附带文件清单，前端逐个提供下载（产物落盘后不再变，按任务缓存）
       if (j.status === 'done' && j.isDir && j.file) {
-        try { return { ...j, files: listDirFiles(j.file) }; } catch { return j; }
+        let files = this.dirFiles.get(j.id);
+        if (!files) {
+          try { files = listDirFiles(j.file); this.dirFiles.set(j.id, files); } catch { return j; }
+        }
+        return { ...j, files };
       }
       return j;
     });
@@ -308,7 +341,8 @@ class DownloadManager {
         if (code === 0) {
           const f = pickFinalFile(outBuf, destDir);
           if (f) videoJob.videoFile = f;
-        } else {
+        } else if (!videoJob.videoErr) {
+          // spawn 失败时 error 回调已写好更具体的错误，别被「退出码 -2」覆盖
           videoJob.videoErr = (videoJob.errLines || []).filter((l) => /ERROR|错误/i.test(l))
             .slice(-1)[0] || `yt-dlp 退出码 ${code}`;
         }
@@ -403,7 +437,9 @@ class DownloadManager {
     };
     child.stdout.on('data', (c) => onData(c, false));
     child.stderr.on('data', (c) => onData(c, true));
+    let spawnFailed = false;
     child.on('error', (e) => {
+      spawnFailed = true;
       this.children.delete(job.id);
       job.status = 'failed';
       job.error = `无法启动 ${toolLabel}（${e.message}）。请在服务器上安装：pip install -U ${toolLabel}`;
@@ -411,6 +447,7 @@ class DownloadManager {
       this.save();
     });
     child.on('close', (code) => {
+      if (spawnFailed) return; // error 回调已收尾，别再用「退出码」覆盖掉更具体的错误
       this.children.delete(job.id);
       if (job.status === 'cancelled') { this.save(); return; }
       if (code === 0) {
@@ -480,15 +517,16 @@ class DownloadManager {
     return true;
   }
 
-  /** 删除记录；deleteFile 为真时连文件一起删 */
+  /** 删除记录；deleteFile 为真时连文件一起删（组图任务产出的是目录，要递归删） */
   remove(id, deleteFile) {
     const job = this.jobs.get(id);
     if (!job) throw new Error('记录不存在');
     if (job.status === 'running' || job.status === 'queued') throw new Error('任务还在下载，请先取消');
     if (deleteFile && job.file) {
-      try { fs.rmSync(job.file, { force: true }); } catch { /* 文件可能已被手动移走 */ }
+      try { fs.rmSync(job.file, { recursive: true, force: true }); } catch { /* 文件可能已被手动移走 */ }
     }
     this.jobs.delete(id);
+    this.dirFiles.delete(id);
     this.save();
   }
 }

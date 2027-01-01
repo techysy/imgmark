@@ -24,8 +24,12 @@ class ProcessDB {
   constructor(file) {
     this.file = file;
     this.map = new Map();
+    this.byOutput = new Map(); // 输出路径 → Set<记录 key>：ownerOf 免去每次全表扫描
     try {
-      for (const [k, v] of Object.entries(JSON.parse(fs.readFileSync(file, 'utf8')))) this.map.set(k, v);
+      for (const [k, v] of Object.entries(JSON.parse(fs.readFileSync(file, 'utf8')))) {
+        this.map.set(k, v);
+        this._indexAdd(k, v);
+      }
     } catch { /* 首次或损坏时从空开始 */ }
     this._timer = null;
     // 'exit' 回调只能做同步操作，flushNow 恰好是同步的
@@ -34,6 +38,23 @@ class ProcessDB {
 
   static keyFor(file, stat) {
     return `${path.resolve(file)}|${Math.round(stat.mtimeMs)}|${stat.size}`;
+  }
+
+  _indexAdd(key, rec) {
+    if (!rec || !rec.output) return;
+    const o = path.resolve(rec.output);
+    let set = this.byOutput.get(o);
+    if (!set) this.byOutput.set(o, (set = new Set()));
+    set.add(key);
+  }
+
+  _indexRemove(key, rec) {
+    if (!rec || !rec.output) return;
+    const o = path.resolve(rec.output);
+    const set = this.byOutput.get(o);
+    if (!set) return;
+    set.delete(key);
+    if (!set.size) this.byOutput.delete(o);
   }
 
   /** 输入文件是否已输出过水印（输出仍存在才算）；返回 { done, key, record? } */
@@ -49,19 +70,26 @@ class ProcessDB {
 
   put(key, record) {
     if (!key) return;
-    this.map.set(key, { ...record, at: Date.now() });
+    const prev = this.map.get(key);
+    const next = { ...record, at: Date.now() };
+    if (prev) this._indexRemove(key, prev);
+    this.map.set(key, next);
+    this._indexAdd(key, next);
     this._schedule();
   }
 
   get size() { return this.map.size; }
 
-  /** 某个输出文件是由哪个输入文件生成的（返回输入路径，查不到返回 null）。线性扫描，只在输出重名时调用 */
+  /** 某个输出文件是由哪个输入文件生成的（返回输入路径，查不到返回 null）。
+   *  走 byOutput 索引（O(1)），监听扫描时每个已存在的输出都会问一次，线性扫描在大库上会很慢 */
   ownerOf(output) {
-    const o = path.resolve(output);
-    for (const [key, rec] of this.map) {
-      if (rec.output && path.resolve(rec.output) === o) return key.slice(0, key.lastIndexOf('|', key.lastIndexOf('|') - 1));
-    }
-    return null;
+    const set = this.byOutput.get(path.resolve(output));
+    if (!set || !set.size) return null;
+    let key = null;
+    for (const k of set) key = k; // 同输出有多条记录时取最近写入的那条（Set 保持插入顺序）
+    const j = key.lastIndexOf('|');
+    const i = key.lastIndexOf('|', j - 1);
+    return i < 0 ? null : key.slice(0, i);
   }
 
   /**
@@ -92,7 +120,10 @@ class ProcessDB {
       const flags = await Promise.all(slice.map(alive));
       slice.forEach((key, n) => {
         // 检查期间被重新 put 的记录（对象已换）保留，避免误删刚写入的结果
-        if (!flags[n] && this.map.get(key) === before[n] && this.map.delete(key)) removed++;
+        if (!flags[n] && this.map.get(key) === before[n] && this.map.delete(key)) {
+          this._indexRemove(key, before[n]);
+          removed++;
+        }
       });
     }
     if (removed) this._schedule();

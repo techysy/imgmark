@@ -238,8 +238,8 @@ async function runBatch(p) {
   const renameBases = overwrite ? null : (await mapPool(list, 4, async (file, i) => {
     if (!rename) return '';
     try {
-      const buf = await fs.promises.readFile(file);
-      const meta = await sharp(buf).metadata();
+      // 直接从路径读元数据（sharp 只解析文件头），不必先把整张原图读进内存
+      const meta = await sharp(file).metadata();
       const exif = parseExif(meta.exif);
       return renderRename(rename, { exif, index: i + 1, origBase: path.basename(file, extOf(file)) });
     } catch { return ''; }
@@ -282,7 +282,7 @@ async function runBatch(p) {
       await fs.promises.mkdir(path.dirname(target), { recursive: true });
       if (!overwrite) await assertOutputTarget(target, outputDir);
       await authorizeOutput(target);
-      await fs.promises.writeFile(target, buffer);
+      await writeOutputAtomic(target, buffer, { overwrite });
       if (db) db.put(ProcessDB.keyFor(file, inputStat), { output: target, watermarkId: watermarkId || null });
       done++;
       onProgress({ done, total: list.length, current: file, ok: true, error: null });
@@ -303,4 +303,4 @@ async function runBatch(p) {
   return { total: list.length, ok: okCount, failed: failCount, skipped, results };
 }
 
-module.exports = { runBatch, listImages, mapPool, outPathFor, expectedExt, isInside, pathKey, normalizeSuffix, assertOutputTarget };
+module.exports = { runBatch, listImages, mapPool, outPathFor, expectedExt, isInside, pathKey, normalizeSuffix, assertOutputTarget, writeOutputAtomic };

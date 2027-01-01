@@ -40,7 +40,10 @@
     "prepack": "node scripts/sync-readme.js",
     "test:exif": "node scripts/exif-smoke.js",
     "test:routes": "node scripts/routes-smoke.js",
-    "test": "node scripts/dd-smoke.js && node scripts/exif-smoke.js && node scripts/routes-smoke.js"
+    "test:strava": "node scripts/strava-smoke.js",
+    "test:download": "node scripts/download-smoke.js",
+    "test:db": "node scripts/db-smoke.js",
+    "test": "node scripts/dd-smoke.js && node scripts/exif-smoke.js && node scripts/routes-smoke.js && node scripts/strava-smoke.js && node scripts/download-smoke.js && node scripts/db-smoke.js"
   },
   "repository": {
     "type": "git",
@@ -58,7 +61,7 @@
     "express": "^4.21.2",
     "multer": "^2.4.0",
     "pdfjs-dist": "^4.10.38",
-    "sharp": "^0.35.5"
+    "sharp": "^0.35.6"
   },
   "devDependencies": {
     "jsdom": "^26.0.0"

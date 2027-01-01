@@ -995,7 +995,7 @@ const PRESET_FILE = path.join(DATA_DIR, 'presets.json');
 const PRESET_DIR = path.join(DATA_DIR, 'presets');
 fs.mkdirSync(PRESET_DIR, { recursive: true });
 function loadPresets() { try { return JSON.parse(fs.readFileSync(PRESET_FILE, 'utf8')); } catch { return {}; } }
-function savePresets(map) { fs.writeFileSync(PRESET_FILE, JSON.stringify(map, null, 2)); }
+function savePresets(map) { writeFileAtomic(PRESET_FILE, JSON.stringify(map, null, 2)); }
 
 // 把已保存方案落盘的 logo 原文件现场准备成可合成的水印集（按方案缓存；方案重存 time 变化自动失效重备）。
 // 监听绑定方案后，服务重启也能从这里恢复 —— 这是「监听绑方案」能跨重启自恢复的根基

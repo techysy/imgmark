@@ -20,6 +20,7 @@ const sharp = require('sharp');
 const { readExif } = require('./exif');
 const { listImages, mapPool } = require('./batch');
 const { httpErr } = require('./copywriting');
+const { writeFileAtomic } = require('./db');
 
 // 本工具会写进 dc:subject 的固定问题词表（写 sidecar 前先从旧 sidecar 里剥掉这些）
 const FLAGS = {
@@ -345,7 +346,8 @@ function writeRating(file, { rating, labels = [] }) {
       const outBuf = seg
         ? Buffer.concat([buf.slice(0, seg.offset), app1, buf.slice(seg.offset + 2 + seg.len)])
         : Buffer.concat([buf.slice(0, 2), app1, buf.slice(2)]);
-      fs.writeFileSync(file, outBuf);
+      // 写的是用户的原始照片：先落临时文件再原子替换，进程中途被杀也不会留下半张图
+      writeFileAtomic(file, outBuf);
 
       // 内嵌成功，sidecar 里的东西已在上面并入，删掉碎片保持目录整洁
       if (fs.existsSync(sidecarPath)) {
@@ -362,7 +364,7 @@ function writeRating(file, { rating, labels = [] }) {
   let oldXmp = null;
   try { oldXmp = fs.readFileSync(sidecarPath, 'utf8'); } catch {}
   const newXmp = oldXmp ? updateXmpData(oldXmp, { rating, labels: merged }) : buildXmp(rating, merged);
-  fs.writeFileSync(sidecarPath, newXmp);
+  writeFileAtomic(sidecarPath, newXmp);
   return { file, sidecar: true, xmp: sidecarPath, rating };
 }
 
@@ -409,14 +411,16 @@ async function runCull(p) {
       xmp: xmpPath };
   };
 
-  // done 统计成功与失败：job.done 必须能走到 total，失败数也要在进度里可见
+  // done 统计成功与失败：job.done 必须能走到 total，失败数也要在进度里可见。
+  // 在完成时才 +1（而不是开始处理时），进度条反映的是真正处理完的张数
   const settled = await mapPool(list, limit, async (file) => {
-    done++;
     try {
       const value = await processOne(file);
+      done++;
       onProgress({ done, total: list.length, current: file, ok: true, error: null });
       return value;
     } catch (e) {
+      done++;
       onProgress({ done, total: list.length, current: file, ok: false, error: e.message });
       throw e;
     }
