@@ -4,7 +4,7 @@
 
 # ImgMark 批量图片水印
 
-**logo 白底 / 黑底自动去底，分组布局，按图片明暗自动换黑白标，一键给整个文件夹加水印；识图生成平台文案，标题 / 话题一键复制**
+**logo 白底 / 黑底自动去底，分组布局，按图片明暗自动换黑白标，一键给整个文件夹加水印；Strava 运动轨迹贴图、输出重命名、选图打分、识图生成平台文案，还能把链接里的视频 / 图文直接下载下来**
 
 [![Release](https://img.shields.io/github/v/release/techysy/imgmark?label=%E7%89%88%E6%9C%AC&color=2563eb)](https://github.com/techysy/imgmark/releases/latest)
 [![CI](https://img.shields.io/github/actions/workflow/status/techysy/imgmark/ci.yml?branch=main&label=CI)](https://github.com/techysy/imgmark/actions/workflows/ci.yml)
@@ -81,11 +81,21 @@
 - **大小基准**：长边（默认，同一相机横 / 竖构图水印实际大小一致）/ 短边 / 图宽
 - **其他**：平铺、旋转、EXIF 自动摆正、保留 EXIF / ICC 元数据
 
+**Strava 运动贴图**
+- **导入轨迹**：上传 `.fit` / `.gpx` 文件，或连接 Strava Panel 拉取最近活动（活动列表 + 轨迹与传感器流）
+- **17 套版式 × 14 套字体风格**：Strava 经典竖卡 / 磨砂玻璃卡 / 杂志大字海报 / 胶囊气泡 / 点阵清单 / 运动小票 / 赛事纪念牌 / 角标印章 / 纯轨迹轮廓 / 左轨右数 / 左侧数据条 / 底部横条 / 双行极简底栏 / Pro 宽幅条幅 / 赛段爬坡剖面 / HUD 仪表叠层 / 极简角标；品牌配色、路线色、明 / 暗 / 玻璃主题、公制 / 英制、速度 / 配速自动切换
+- **指标自选**：距离、速度 / 配速、用时、总耗时、爬升、平均功率 / 心率 / 踏频 / 坡度、最高海拔、卡路里、减碳、年度里程与次数、月度里程 —— 轨迹里没有的指标自动隐藏
+- **区间裁切**：拖动起止滑块只统计所选区间（配海拔剖面），起终点 / 日期 / CP 点可开关；位置与缩放可微调；支持亮度自适应换黑 / 白
+- 轨迹随方案落盘，绑定方案的监听服务重启后自动恢复
+
 **批量与自动化**
 - **三种图片来源**：本地文件夹、直接上传、飞牛 fnOS 授权目录
 - **批量处理**：递归子目录、并发处理、保持原格式或转 PNG / JPEG / WebP；默认输出到 `<目录>/_watermarked/`，不改动原图（可选覆盖）
+- **输出重命名模板**：按每张照片自己的 EXIF 现场渲染文件名 —— `{model}` `{camera}` `{brand}` `{lens}` `{date}` `{time}` `{dt}` `{n}`（`{n:3}` 补零）`{orig}`，如 `eos7_5207_X5_{n:3}` → `eos7_5207_X5_001.jpg`；命中模板不再追加 `_wm` 后缀，全部 token 落空回落原名；批量 / 单张导出 / 监听共用，随方案继承；纯重命名任务原字节复制改名、不重编码
 - **文件夹监听**：新图片落盘自动加水印（文件事件 + 周期扫描双保险，防半写、防回环），服务重启自动恢复
 - **本地数据库去重**：按「路径 + 修改时间 + 大小」记录已输出的图片，批量与监听都能跳过已处理的文件
+- **只处理打星图片**：与选图页联动，批量只处理达到指定星级的图（过滤发生在解码之前）
+- **完成后打开文件夹**（桌面版）：任务完成可自动打开输出目录
 - **方案保存**：logo 文件 + 全部分组布局 + 全局参数一键保存，下拉选择即可恢复
 - **CLI 与 HTTP API**：不开界面也能批量处理，方便脚本和 AI Agent 调用（见 [AGENTS.md](AGENTS.md)）
 
@@ -100,6 +110,14 @@
 - **极速打星**：网格缩略图 + 键盘 1-5 / 0 打星（0 = 取消），点缩略图进全屏逐张过目（← → 翻页、滚轮缩放、拖拽平移看细节），大号星星悬停连续点亮
 - **星级写进图片本体**：JPG 无损内嵌 XMP（0 画质损耗、无碎文件），Windows 资源管理器「分级」与 Lightroom 星级原生直读；非 JPG（如 RAW）写同名 `.xmp` sidecar；1 星自动附「淘汰」关键词
 - **大相册秒开**：只读文件头部 128KB + 16 路并发扫描，830 张网络盘大图 1 秒内出列表；缩略图磁盘缓存，原图被替换自动失效
+- **选图 → 批量闭环**：选目录一键跳选图打分；快捷筛选胶囊（全部 / 未打星 / 已打星 / ★★★+，带实时计数）、卡片状态角标、全屏预览「打星后自动下一张」；关联规则（重命名 / 裁剪 / 尺寸 / 水印方案）原地弹窗设置，摘要栏实时联动，选完直接「前往批量处理」
+
+**下载（视频 / 图文）**
+- **链接下载**：粘贴 Instagram / 小红书 / 抖音 / YouTube 等链接（或整段分享文本，自动提取链接）交本机 `yt-dlp` 下载到数据目录 `downloads/`；同时最多 2 个任务，可取消，记录持久化
+- **小红书笔记**：解析笔记页数据拿相册图直链 —— 图文笔记直接下全部相册图，视频笔记 = 相册图 + 视频；失效链接给出重新分享的指引
+- **图片帖**：yt-dlp 报「没有视频」时自动降级 `gallery-dl` 重试（Instagram 图文帖）；需要登录的平台把浏览器导出的 `cookies.txt` 放到下载目录即自动带上
+- **预览与保存**：完成后弹窗预览（图片灯箱 / 视频播放 / 组图翻页），点文件名从该张开始预览，预览里「保存到本机」；桌面版顶栏常驻「打开下载文件夹」
+- 依赖：本机需安装 `yt-dlp`（`pip install -U yt-dlp`）；图片帖另需 `gallery-dl`（可选）
 
 ## 快速开始
 
@@ -201,12 +219,22 @@ CLI 暂不支持分组布局、文件夹监听和数据库去重，这三项请�
 | GET | `/api/cull/thumb` | 选图缩略图（`?file=&size=big` → 1600px 全屏预览；磁盘缓存） |
 | POST | `/api/cull/set` | 手动打星 `{file, rating:0-5, labels?}`：JPG 无损内嵌 XMP，非 JPG 写 sidecar |
 | POST | `/api/cull` | 自动预评分任务 `{inputDir, writeXmp?, recursive?}` → `{jobId}`（UI 已移除入口，仅 API / CLI） |
+| GET | `/api/strava/meta` | Strava 运动贴图可选清单（版式 / 品牌配色 / 字体 / 路线色 / 指标说明） |
+| POST | `/api/strava/parse` | multipart `file`（`.fit` / `.gpx`）→ 轨迹摘要与 `trackId`（供分组 `strava.trackId` 引用） |
+| POST | `/api/strava/panel/activities` | 拉取 Strava Panel 最近活动 `{baseUrl, token?, search?, type?, limit?}` |
+| POST | `/api/strava/panel/import` | 导入 Strava Panel 活动与传感器流 `{baseUrl, activityId, token?, unit?, speedMode?}` → 轨迹摘要与 `trackId` |
+| POST | `/api/strava/stats` | 按区间重算轨迹数据 `{trackId, i0?, i1?, disabledCps?, unit?, speedMode?}` |
+| POST | `/api/presets/:id/strava` | 从落盘方案恢复 Strava 轨迹并返回 `{tracks:[{stravaFile, trackId, summary}]}` |
+| GET | `/api/download/jobs` | 下载任务列表（含组图 `files` 清单）+ 工具 / cookies 状态 |
+| POST | `/api/download/start` | 发起下载 `{url}`（可传整段分享文本，自动提取链接）→ `{job}` |
+| POST | `/api/download/:id/cancel` · `/api/download/:id/delete` | 取消进行中的任务 / 删除记录（`{file:true}` 连同已下载文件一起删） |
+| GET | `/api/download/:id/file` · `/api/download/:id/file/:name` | 下载单个文件 / 组图目录里的单个文件 |
 | GET | `/api/fnos/status` · `/api/fnos/folders` | fnOS 开放 API 可用性 / 已授权目录 |
 | POST | `/api/fnos/list` · `/api/fnos/delete-authorization` | 列授权目录内容（先做 ACL 校验）/ 删除授权 |
 
-`options`：`position, sizePct, opacity, marginPct, offsetX, offsetY, rotate, tile, tileGapPct, format(auto|png|jpeg|webp), quality, mozjpeg, autoColor, sizeBase(long|short|width), cropRatio, cropRatioPort, cropAnchor(smart|center), maxLongEdge`
+`options`：`position, sizePct, opacity, marginPct, offsetX, offsetY, rotate, tile, tileGapPct, format(auto|png|jpeg|webp), quality, mozjpeg, autoColor, sizeBase(long|short|width), cropRatio, cropRatioPort, cropAnchor(smart|center), maxLongEdge, rename`（重命名模板，如 `{model}_{date}_{n:3}`）
 
-`groups`：`[{logos:[序号], position, sizePct, marginPct, direction(h|v), gapX, gapY, ratios[], opacity, offsetX, offsetY}]`。每个分组先把组内 logo 按方向、间距和比例拼成组合水印，再按 `sizePct`（占大小基准边 %）缩放、按 `position` 落位；开启 `autoColor` 时，组内 logo 全为纯黑白的分组按落点亮度整组切换黑 / 白标。
+`groups`：`[{logos:[序号], position, sizePct, marginPct, direction(h|v), gapX, gapY, ratios[], opacity, offsetX, offsetY}]`。每个分组先把组内 logo 按方向、间距和比例拼成组合水印，再按 `sizePct`（占大小基准边 %）缩放、按 `position` 落位；开启 `autoColor` 时，组内 logo 全为纯黑白的分组按落点亮度整组切换黑 / 白标。分组还可以是**相机参数文字组**（`text: {...}`，按每张图的 EXIF 渲染）或 **Strava 运动组**（`strava: {trackId | stravaFile, preset, brandStyle, font, textTheme, metrics[], i0, i1, …}`），两者都不需要 logo 集；`/api/process` 另支持 `minRating`（只处理打星 ≥ N 的图片）。
 
 ## 项目结构
 
@@ -222,6 +250,10 @@ imgmark/
 │   │       │   ├── watermark.js     水印准备、分组拼合、合成、编码
 │   │       │   ├── batch.js         目录扫描、并发池、输出路径与重名处理
 │   │       │   ├── watcher.js       文件夹监听
+│   │       │   ├── rename.js        输出重命名模板（EXIF token / 序号补零）
+│   │       │   ├── strava.js · fit.js · gpx.js · sticker.js  Strava 运动：轨迹解析、区间统计与贴图渲染
+│   │       │   ├── downloader.js · xhs.js  链接下载任务管理 / 小红书笔记解析
+│   │       │   ├── culling.js       选图打分（XMP 读写）
 │   │       │   ├── copywriting.js   发布文案：平台规则 / 参考截图 / 视觉模型调用
 │   │       │   └── db.js            本地处理数据库（去重）
 │   │       ├── formats/

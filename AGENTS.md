@@ -144,6 +144,9 @@ curl -s http://127.0.0.1:28110/api/jobs/<jobId>
 - `options.sizeBase`：`long`（默认，同一相机横/竖构图水印实际像素大小一致）| `short` | `width`
 - `options.maxLongEdge`：输出长边上限（像素）。超过的图在**裁剪后**等比缩小（只缩不放，
   水印随画面一起缩），EXIF/ICC 保留；留空/0 保持原始尺寸。没超限的图原样返回，不重编码
+- `options.rename`：输出重命名模板（如 `{model}_{date}_{n:3}`），token `{model} {camera} {brand} {lens} {date} {time} {dt} {n}`（`{n:3}` 补零）`{orig}`；命中模板时不再追加 `_wm` 后缀，全部 token 落空回落原名；随方案 / 监听继承
+- `payload.minRating`（`/api/process`）：只处理打星 ≥ N（1-5）的图片，过滤发生在解码之前，不足星级计入 `skipped`
+- Strava 运动组：分组给 `strava: {...}`（见第 9 节），不需要 logo 集，同样受 `autoColor` / 位置 / 大小控制
 - `options.autoColor`：组内 logo 全部为纯黑白墨时，按每张图水印落点亮度**整组**自动换黑标/白标；
   文字组没有备用变体，改为按同套字段换个墨色再渲一遍
 - 校验：`logos` 序号越界 → 500；分组数 1..8、每组 logo 数 1..8
@@ -255,7 +258,73 @@ curl -s -o t.jpg "http://127.0.0.1:28110/api/cull/thumb?file=/abs/photos/IMG_001
   自动预评分入口已从 UI 移除，仅保留 API / CLI 形式
 - CLI：`node bin/wm.js cull -i <目录> [--recursive] [--no-xmp]`
 
-## 9. CLI 等价命令
+## 9. 任务 G：Strava 运动贴图
+
+把 FIT / GPX 轨迹或 Strava Panel 活动渲染成透明贴图叠到照片上（与 logo / 文字同一条合成、预览、批量、监听管线）。
+
+```bash
+# 可选清单（版式 preset / 品牌配色 brandStyle / 字体 font / 路线色 routeColor / 指标说明）
+curl -s http://127.0.0.1:28110/api/strava/meta
+
+# 上传 FIT / GPX → 摘要 + trackId（之后用 groups[].strava.trackId 引用）
+curl -s -X POST http://127.0.0.1:28110/api/strava/parse -F "file=@/abs/ride.fit" -F "unit=metric" -F "speedMode=auto"
+# → {trackId, kind, title, pointCount, hasGps, hasEle, cps[], miniProfile[], stats{...}, availableMetrics[]}
+
+# Strava Panel：拉最近活动 / 导入某个活动（含传感器流）
+curl -s -X POST http://127.0.0.1:28110/api/strava/panel/activities \
+  -H 'Content-Type: application/json' -d '{"baseUrl":"http://127.0.0.1:9346","search":"","type":"","limit":40}'
+curl -s -X POST http://127.0.0.1:28110/api/strava/panel/import \
+  -H 'Content-Type: application/json' -d '{"baseUrl":"http://127.0.0.1:9346","activityId":123456}'
+
+# 区间重算（拖动起止 / 关掉某个 CP 后预览数据）
+curl -s -X POST http://127.0.0.1:28110/api/strava/stats \
+  -H 'Content-Type: application/json' -d '{"trackId":"<trackId>","i0":1200,"i1":9800,"disabledCps":["cp-2"]}'
+```
+
+分组里带 `strava` 就是运动组（不需要 logo 集，`watermarkId` 可以不给）：
+
+```json
+[{
+  "strava": {
+    "trackId": "<trackId>",
+    "preset": "classic",            // 见 /api/strava/meta 的 presets（17 套）
+    "brandStyle": "strava-orange",  // strava-orange | strava-white | strava-gray | panel-text | none
+    "font": "sans",                 // 14 套字体风格
+    "textTheme": "light",           // light | dark | glass
+    "routeColor": "#fc4c02",
+    "metrics": ["distance", "speedOrPace", "time", "elevGain", "avgPower", "avgHr"],
+    "i0": 0, "i1": null,            // 区间裁切（点位下标；null = 全程）
+    "title": "晨骑", "unit": "metric", "speedMode": "auto", "aspect": "auto"
+  },
+  "position": "se", "sizePct": 32, "marginPct": 3, "opacity": 95, "autoColor": true
+}]
+```
+
+- 轨迹缓存在内存（最多 64 条），**服务重启后 trackId 失效**，需重新导入；方案保存会把轨迹落盘（`POST /api/presets` 自动存 `strava-track-<n>.json`，`POST /api/presets/:id/strava` 可恢复），绑定方案的监听重启自动恢复
+- 贴图由 `@napi-rs/canvas` 渲染后裁透明边，与 logo 同走 `autoColor`（亮底用 dark 主题、暗底用 light 主题；glass 不翻转）
+
+## 10. 任务 H：链接下载（视频 / 图文）
+
+```bash
+curl -s -X POST http://127.0.0.1:28110/api/download/start \
+  -H 'Content-Type: application/json' \
+  -d '{"url":"https://www.xiaohongshu.com/explore/…"}'   # 也可直接粘整段分享文本，自动提取链接
+
+curl -s http://127.0.0.1:28110/api/download/jobs
+# → {jobs:[{id,url,status,progress,title,file,isDir,size,files?,error?}], dir, available, galleryDl, hasCookies}
+
+curl -s -OJ "http://127.0.0.1:28110/api/download/<id>/file"            # 单文件结果
+curl -s -OJ "http://127.0.0.1:28110/api/download/<id>/file/01.jpg"     # 组图目录里的单个文件
+curl -s -X POST http://127.0.0.1:28110/api/download/<id>/cancel -H 'Content-Type: application/json' -d '{}'
+curl -s -X POST http://127.0.0.1:28110/api/download/<id>/delete -H 'Content-Type: application/json' -d '{"file":true}'
+```
+
+- 依赖本机 `yt-dlp`（视频 / 通用）；图片帖需要 `gallery-dl`；需要登录的平台把 `cookies.txt` 放到数据目录 `downloads/cookies.txt`
+- 小红书笔记走页面解析（`core/xhs.js`）：图文笔记直接下全部相册图，视频笔记 = 相册图 + 视频交 yt-dlp；解析失败回落 yt-dlp
+- 同时最多 2 个下载任务；记录持久化 `downloads/jobs.json`（保留最近 50 条，进行中的任务不淘汰）；重启前未完成的任务标失败、文件保留
+- 下载文件落在数据目录 `downloads/` 下；`delete` 的 `{file:true}` 会连同文件 / 组图目录一起删除
+
+## 11. CLI 等价命令
 
 ```bash
 cd app/server
@@ -268,13 +337,13 @@ node bin/wm.js apply -w combined.png -i /abs/photos --pos se --size 25 \
 CLI 暂不支持分组布局 / 监听 / 数据库去重 / 输出裁剪 cropRatio / 输出缩放 maxLongEdge（这些走 HTTP API；
 CLI 的 `--crop` 是水印源裁剪，别混淆；选图打分另见第 8 节 `wm.js cull`）。
 
-## 10. 其他模式
+## 12. 其他模式
 
 - `mode=upload`：multipart 附 `files[]`（与 payload 同表单），结果用 `GET /api/jobs/:id/file/:idx` 逐个下载
 - `mode=fnos`：飞牛 NAS 内使用，UID 由应用网关注入 `x-trim-userid`（请求 payload/query 的 UID 不可信），输入和输出路径都必须位于当前用户可读/可写的授权目录（开放平台 `trim.file.*`），桌面壳内隐藏该页签
 - `mode=local-files`：桌面壳原生对话框的显式文件列表
 
-## 11. Agent 注意事项
+## 13. Agent 注意事项
 
 - **默认不要用 `overwrite`**：它会直接改写原图片文件（不可恢复）；勾选后强制保持原格式
 - `skipProcessed`：配合本地数据库跳过已输出文件（ overwrite 时无效）；「已输出」= 数据库身份命中且输出仍在，或输出文件已存在
